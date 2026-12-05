@@ -1,0 +1,113 @@
+import { spawn } from 'node:child_process';
+import { resolveWorkspacePath } from './index.mjs';
+
+const MAX_STREAM_CHARS = 16_000;
+
+function truncateStream(text) {
+  if (text.length <= MAX_STREAM_CHARS) {
+    return { text, truncated: false, removed: 0 };
+  }
+  const head = Math.floor(MAX_STREAM_CHARS / 2);
+  const tail = MAX_STREAM_CHARS - head;
+  const removed = text.length - MAX_STREAM_CHARS;
+  return {
+    text:
+      text.slice(0, head) +
+      `\n... [truncated ${removed} chars] ...\n` +
+      text.slice(text.length - tail),
+    truncated: true,
+    removed,
+  };
+}
+
+function killProcessTree(child) {
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    } else {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        child.kill('SIGKILL');
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function createBashTool({ cwd, allowOutsideWorkspace = false, bashTimeoutMs = 30_000 }) {
+  function bash({ command, timeout_ms, cwd: subCwd }) {
+    const execCwd = subCwd
+      ? resolveWorkspacePath(cwd, subCwd, { allowOutside: allowOutsideWorkspace })
+      : cwd;
+    const clamped = Math.min(
+      Math.max(timeout_ms ?? bashTimeoutMs, 100),
+      300_000
+    );
+    return new Promise((resolvePromise) => {
+      const child = spawn(command, {
+        shell: true,
+        cwd: execCwd,
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        env: process.env,
+      });
+      let stdout = '';
+      let stderr = '';
+      let timedOut = false;
+      let settled = false;
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killProcessTree(child);
+      }, clamped);
+
+      child.stdout.on('data', (d) => {
+        stdout += d.toString('utf8');
+        if (stdout.length > MAX_STREAM_CHARS * 4) {
+          stdout = stdout.slice(0, MAX_STREAM_CHARS * 4);
+        }
+      });
+      child.stderr.on('data', (d) => {
+        stderr += d.toString('utf8');
+        if (stderr.length > MAX_STREAM_CHARS * 4) {
+          stderr = stderr.slice(0, MAX_STREAM_CHARS * 4);
+        }
+      });
+      child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolvePromise({
+          exit_code: -1,
+          stdout: '',
+          stderr: String(err?.message ?? err),
+          timed_out: false,
+          truncated: false,
+          cwd: execCwd,
+        });
+      });
+      child.on('close', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const out = truncateStream(stdout);
+        const err = truncateStream(stderr);
+        resolvePromise({
+          exit_code: timedOut ? -1 : code ?? -1,
+          stdout: out.text,
+          stderr: err.text,
+          timed_out: timedOut,
+          truncated: out.truncated || err.truncated,
+          cwd: execCwd,
+        });
+      });
+    });
+  }
+
+  return { bash };
+}

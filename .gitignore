@@ -1,0 +1,3 @@
+.clik-agent/
+node_modules/
+*.log

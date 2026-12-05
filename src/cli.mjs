@@ -1,0 +1,514 @@
+import { createInterface } from 'node:readline';
+import { join, resolve } from 'node:path';
+import { loadRuntimeConfig, DEFAULTS } from './config.mjs';
+import {
+  createPermissionChecker,
+  PERMISSION_MODES,
+} from './permissions.mjs';
+import { createToolExecutor } from './tools/index.mjs';
+import { createEmitter } from './emitter.mjs';
+import { createProviderClient } from './provider.mjs';
+import { createSessionStore } from './session.mjs';
+import { runAgentLoop, EXIT_CODES } from './loop.mjs';
+import { compactContext } from './compaction.mjs';
+
+const HELP = `clik-agent — headless CLI coding agent
+
+Usage:
+  clik-agent [options] [prompt]
+  echo "prompt" | clik-agent -p [options]
+
+Options:
+  -p, --print                  Headless mode: print result and exit
+  -c, --continue               Continue most recent session
+  --resume <id>                Resume a specific session
+  --model <name>               Model name (default: ${DEFAULTS.model})
+  --provider <openai|anthropic>
+  --base-url <url>             API base URL
+  --api-key <key>
+  --permission-mode <mode>     suggest | auto-edit | full-auto | bypassPermissions | plan
+  --allowedTools <rules>       Repeatable/comma-separated allow rules, e.g. "Bash(git diff:*)"
+  --disallowedTools <rules>    Repeatable/comma-separated deny rules
+  --max-turns <n>              Max agent turns (default: ${DEFAULTS.maxTurns})
+  --max-budget-usd <n>         Max spend in USD
+  --context-window <n>         Context window tokens (default: ${DEFAULTS.contextWindow})
+  --loop-threshold <n>         Repeated-call loop threshold (default: ${DEFAULTS.loopThreshold})
+  --bash-timeout-ms <n>        Bash tool timeout (default: ${DEFAULTS.bashTimeoutMs})
+  --output-format <fmt>        text | json | stream-json
+  --input-cost-per-1m <n>      Override input USD per 1M tokens
+  --output-cost-per-1m <n>     Override output USD per 1M tokens
+  --cwd <dir>                  Workspace root (default: process.cwd())
+  --session-dir <dir>          Session storage directory
+  --bare                       Skip config files, AGENTS.md, memory, commands
+  --verbose                    Diagnostics on stderr (text format)
+  --no-session, --no-session-persistence
+                               Disable session persistence
+  -h, --help                   Show this help
+`;
+
+class UsageError extends Error {}
+
+function parseArgs(argv) {
+  const opts = {
+    print: false,
+    continueSession: false,
+    resume: undefined,
+    model: undefined,
+    provider: undefined,
+    baseUrl: undefined,
+    apiKey: undefined,
+    permissionMode: undefined,
+    allowedTools: [],
+    disallowedTools: [],
+    maxTurns: undefined,
+    maxBudgetUsd: undefined,
+    contextWindow: undefined,
+    loopThreshold: undefined,
+    bashTimeoutMs: undefined,
+    outputFormat: 'text',
+    inputCostPer1m: undefined,
+    outputCostPer1m: undefined,
+    cwd: undefined,
+    sessionDir: undefined,
+    bare: false,
+    verbose: false,
+    noSession: false,
+    help: false,
+    prompt: undefined,
+  };
+  const positionals = [];
+  let i = 0;
+  const takeValue = (flag) => {
+    const eq = flag.indexOf('=');
+    if (eq !== -1) return { value: flag.slice(eq + 1), consumed: 0 };
+    i++;
+    if (i >= argv.length) throw new UsageError(`Missing value for ${flag}`);
+    return { value: argv[i], consumed: 1 };
+  };
+  const takeNumber = (flag, name) => {
+    const { value } = takeValue(flag);
+    const n = Number(value);
+    if (!Number.isFinite(n)) throw new UsageError(`Invalid number for ${name}: ${value}`);
+    return n;
+  };
+  const pushRules = (target, value) => {
+    for (const part of String(value).split(',')) {
+      const t = part.trim();
+      if (t) target.push(t);
+    }
+  };
+
+  for (; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg === '-p' || arg === '--print') opts.print = true;
+    else if (arg === '-c' || arg === '--continue') opts.continueSession = true;
+    else if (arg === '-h' || arg === '--help') opts.help = true;
+    else if (arg === '--bare') opts.bare = true;
+    else if (arg === '--verbose') opts.verbose = true;
+    else if (arg === '--no-session' || arg === '--no-session-persistence') opts.noSession = true;
+    else if (arg === '--cwd' || arg.startsWith('--cwd=')) opts.cwd = takeValue(arg).value;
+    else if (arg === '--session-dir' || arg.startsWith('--session-dir=')) opts.sessionDir = takeValue(arg).value;
+    else if (arg === '--resume' || arg.startsWith('--resume=')) opts.resume = takeValue(arg).value;
+    else if (arg === '--model' || arg.startsWith('--model=')) opts.model = takeValue(arg).value;
+    else if (arg === '--provider' || arg.startsWith('--provider=')) {
+      const v = takeValue(arg).value;
+      if (!['openai', 'anthropic'].includes(v)) {
+        throw new UsageError(`Invalid --provider: ${v}`);
+      }
+      opts.provider = v;
+    } else if (arg === '--base-url' || arg.startsWith('--base-url=')) {
+      opts.baseUrl = takeValue(arg).value;
+    } else if (arg === '--api-key' || arg.startsWith('--api-key=')) {
+      opts.apiKey = takeValue(arg).value;
+    } else if (arg === '--permission-mode' || arg.startsWith('--permission-mode=')) {
+      const v = takeValue(arg).value;
+      if (!PERMISSION_MODES.includes(v)) {
+        throw new UsageError(
+          `Invalid --permission-mode: ${v} (valid: ${PERMISSION_MODES.join(', ')})`
+        );
+      }
+      opts.permissionMode = v;
+    } else if (arg === '--allowedTools' || arg.startsWith('--allowedTools=')) {
+      pushRules(opts.allowedTools, takeValue(arg).value);
+    } else if (arg === '--disallowedTools' || arg.startsWith('--disallowedTools=')) {
+      pushRules(opts.disallowedTools, takeValue(arg).value);
+    } else if (arg === '--max-turns' || arg.startsWith('--max-turns=')) {
+      opts.maxTurns = takeNumber(arg, '--max-turns');
+    } else if (arg === '--max-budget-usd' || arg.startsWith('--max-budget-usd=')) {
+      opts.maxBudgetUsd = takeNumber(arg, '--max-budget-usd');
+    } else if (arg === '--context-window' || arg.startsWith('--context-window=')) {
+      opts.contextWindow = takeNumber(arg, '--context-window');
+    } else if (arg === '--loop-threshold' || arg.startsWith('--loop-threshold=')) {
+      opts.loopThreshold = takeNumber(arg, '--loop-threshold');
+    } else if (arg === '--bash-timeout-ms' || arg.startsWith('--bash-timeout-ms=')) {
+      opts.bashTimeoutMs = takeNumber(arg, '--bash-timeout-ms');
+    } else if (arg === '--output-format' || arg.startsWith('--output-format=')) {
+      const v = takeValue(arg).value;
+      if (!['text', 'json', 'stream-json'].includes(v)) {
+        throw new UsageError(`Invalid --output-format: ${v}`);
+      }
+      opts.outputFormat = v;
+    } else if (arg === '--input-cost-per-1m' || arg.startsWith('--input-cost-per-1m=')) {
+      opts.inputCostPer1m = takeNumber(arg, '--input-cost-per-1m');
+    } else if (arg === '--output-cost-per-1m' || arg.startsWith('--output-cost-per-1m=')) {
+      opts.outputCostPer1m = takeNumber(arg, '--output-cost-per-1m');
+    } else if (arg.startsWith('-')) {
+      throw new UsageError(`Unknown flag: ${arg}`);
+    } else {
+      positionals.push(arg);
+    }
+  }
+  if (positionals.length) opts.prompt = positionals.join(' ');
+  return opts;
+}
+
+function readStdin() {
+  return new Promise((resolvePromise) => {
+    let data = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (c) => (data += c));
+    process.stdin.on('end', () => resolvePromise(data.trim()));
+    process.stdin.on('error', () => resolvePromise(''));
+  });
+}
+
+function buildSystemPrompt(config, opts, runtime) {
+  let prompt = `You are clik-agent, a headless autonomous coding agent running inside a workspace.
+
+You have access to tools: read_file, write_file, edit_file, list_dir, glob, grep_search, bash.
+
+Rules:
+- Use tools to inspect and modify code. Be precise and minimal.
+- Always work inside the workspace root. Never escape it.
+- When a task is complete, respond with a concise summary and no further tool calls.
+- Prefer edit_file for targeted changes and write_file for new files.
+- Use bash for builds, tests, and inspection commands.`;
+
+  if (opts.permissionMode === 'plan') {
+    prompt +=
+      '\n\nPLAN MODE ACTIVE: Read-only analysis only. Do NOT attempt file writes, edits, or destructive shell commands. Output only a clear execution plan.';
+  }
+  if (runtime.projectInstructions) {
+    prompt += `\n\n## Project Instructions\n${runtime.projectInstructions}`;
+  }
+  if (runtime.memory) {
+    prompt += `\n\n## Memory\n${runtime.memory}`;
+  }
+  return prompt;
+}
+
+export async function runCli(argv) {
+  let opts;
+  try {
+    opts = parseArgs(argv);
+  } catch (err) {
+    if (err instanceof UsageError) {
+      process.stderr.write(`Error: ${err.message}\n`);
+      return EXIT_CODES.USAGE;
+    }
+    throw err;
+  }
+
+  if (opts.help) {
+    process.stdout.write(HELP);
+    return 0;
+  }
+
+  const cwd = opts.cwd ? resolve(opts.cwd) : process.cwd();
+  const runtime = loadRuntimeConfig({
+    cwd,
+    bare: opts.bare,
+    cliOverrides: {
+      model: opts.model,
+      provider: opts.provider,
+      baseUrl: opts.baseUrl,
+      apiKey: opts.apiKey,
+      maxTurns: opts.maxTurns,
+      maxBudgetUsd: opts.maxBudgetUsd,
+      contextWindow: opts.contextWindow,
+      loopThreshold: opts.loopThreshold,
+      bashTimeoutMs: opts.bashTimeoutMs,
+    },
+  });
+  const permissionMode = opts.permissionMode ?? 'suggest';
+
+  const customPricing =
+    opts.inputCostPer1m != null || opts.outputCostPer1m != null
+      ? {
+          input: opts.inputCostPer1m ?? 0,
+          output: opts.outputCostPer1m ?? 0,
+        }
+      : undefined;
+
+  const provider = createProviderClient({
+    provider: runtime.provider,
+    baseUrl: runtime.baseUrl,
+    apiKey: runtime.apiKey,
+    model: runtime.model,
+  });
+
+  const sessionStore = createSessionStore({
+    sessionDir: opts.sessionDir
+      ? resolve(cwd, opts.sessionDir)
+      : join(cwd, '.clik-agent', 'sessions'),
+    enabled: !opts.noSession,
+  });
+
+  let headless = opts.print;
+  let prompt;
+  if (!process.stdin.isTTY) {
+    const stdinText = (await readStdin()).trim();
+    if (stdinText && opts.prompt) {
+      prompt = `${stdinText}\n\n${opts.prompt}`;
+    } else {
+      prompt = stdinText || opts.prompt;
+    }
+    if (!headless) headless = true;
+  } else {
+    prompt = opts.prompt;
+  }
+  if (headless && !prompt && !opts.continueSession && !opts.resume) {
+    process.stderr.write('Error: no prompt provided (pass a prompt or pipe stdin)\n');
+    return EXIT_CODES.USAGE;
+  }
+
+  const systemPrompt = buildSystemPrompt(runtime, opts, runtime);
+
+  let session;
+  if (opts.resume) {
+    try {
+      session = sessionStore.loadSession(opts.resume);
+    } catch (err) {
+      process.stderr.write(`Error: ${err.message}\n`);
+      return EXIT_CODES.ERROR;
+    }
+    if (session.messages.length === 0 || session.messages[0].role !== 'system') {
+      session.messages.unshift({ role: 'system', content: systemPrompt });
+    }
+  } else if (opts.continueSession) {
+    try {
+      session = sessionStore.loadLatestSession(cwd);
+    } catch (err) {
+      process.stderr.write(`Error: ${err.message}\n`);
+      return EXIT_CODES.ERROR;
+    }
+  } else {
+    session = sessionStore.createSession({
+      cwd,
+      model: runtime.model,
+      permissionMode,
+      bare: opts.bare,
+      systemPrompt,
+    });
+  }
+  session.permission_mode = permissionMode;
+
+  const emitter = createEmitter({
+    format: opts.outputFormat,
+    verbose: opts.verbose,
+    sessionId: session.id,
+  });
+
+  const toolExecutor = createToolExecutor({
+    cwd,
+    allowOutsideWorkspace: permissionMode === 'bypassPermissions',
+    bashTimeoutMs: runtime.bashTimeoutMs,
+    onCheckpoint: (cp) => sessionStore.recordCheckpoint(session, cp),
+  });
+
+  if (headless) {
+    const permissions = createPermissionChecker({
+      mode: permissionMode,
+      allowedTools: opts.allowedTools,
+      disallowedTools: opts.disallowedTools,
+      cwd,
+      interactive: false,
+    });
+    const controller = new AbortController();
+    const onSigint = () => controller.abort();
+    process.once('SIGINT', onSigint);
+    try {
+      const result = await runAgentLoop({
+        session,
+        prompt: prompt ?? '',
+        provider,
+        toolExecutor,
+        permissions,
+        emitter,
+        sessionStore,
+        options: {
+          maxTurns: runtime.maxTurns,
+          maxBudgetUsd: runtime.maxBudgetUsd,
+          contextWindow: runtime.contextWindow,
+          loopThreshold: runtime.loopThreshold,
+          model: runtime.model,
+          customPricing,
+          emitInit: true,
+          signal: controller.signal,
+        },
+      });
+      return result.exit_code;
+    } finally {
+      process.removeListener('SIGINT', onSigint);
+    }
+  }
+
+  return runRepl({
+    opts,
+    runtime,
+    session,
+    provider,
+    toolExecutor,
+    sessionStore,
+    emitter,
+    cwd,
+    permissionMode,
+    customPricing,
+  });
+}
+
+async function runRepl({
+  opts,
+  runtime,
+  session,
+  provider,
+  toolExecutor,
+  sessionStore,
+  emitter,
+  cwd,
+  permissionMode,
+  customPricing,
+}) {
+  const rl = createInterface({
+    input: process.stdin,
+    output: process.stderr,
+    terminal: true,
+  });
+
+  const promptUser = ({ tool, args }) =>
+    new Promise((res) => {
+      rl.question(
+        `Allow ${tool}(${JSON.stringify(args).slice(0, 200)})? [y/N] `,
+        (answer) => res(/^y(es)?$/i.test(answer.trim()))
+      );
+    });
+
+  const permissions = createPermissionChecker({
+    mode: permissionMode,
+    allowedTools: opts.allowedTools,
+    disallowedTools: opts.disallowedTools,
+    cwd,
+    interactive: true,
+    promptUser,
+  });
+
+  emitter.init({
+    session_id: session.id,
+    model: runtime.model,
+    permission_mode: permissionMode,
+    cwd,
+  });
+  process.stderr.write('clik-agent interactive. /help for commands.\n');
+
+  const loop = () =>
+    new Promise((res) => {
+      rl.question('> ', (line) => res(line));
+    });
+
+  while (true) {
+    const line = (await loop()).trim();
+    if (!line) continue;
+    if (line === '/exit' || line === '/quit') break;
+    if (line === '/help') {
+      process.stderr.write(
+        '/help /exit /quit /clear /compact /session /cost + custom commands\n'
+      );
+      continue;
+    }
+    if (line === '/clear') {
+      session.messages = session.messages.slice(0, 1);
+      process.stderr.write('Context cleared.\n');
+      continue;
+    }
+    if (line === '/session') {
+      process.stderr.write(
+        `session ${session.id} turns=${session.turns} tokens=${session.token_usage.total_tokens} cost=$${session.cost_usd.toFixed(6)}\n`
+      );
+      continue;
+    }
+    if (line === '/cost') {
+      process.stderr.write(`cost=$${session.cost_usd.toFixed(6)}\n`);
+      continue;
+    }
+    if (line === '/compact') {
+      const r = await compactContext({
+        messages: session.messages,
+        recentDiffs: session.recent_diffs,
+        contextWindow: runtime.contextWindow,
+      });
+      session.messages = r.messages;
+      session.compactions += 1;
+      emitter.compaction({
+        turn: session.turns,
+        before_tokens: r.beforeTokens,
+        after_tokens: r.afterTokens,
+        dropped_messages: r.droppedCount,
+      });
+      sessionStore.saveSession(session);
+      continue;
+    }
+    if (line.startsWith('/')) {
+      const name = line.split(/\s+/)[0];
+      if (runtime.customCommands?.[name]) {
+        const body = runtime.customCommands[name];
+        const argsText = line.slice(name.length).trim();
+        const expanded = argsText ? `${body}\n\nArguments: ${argsText}` : body;
+        await runAgentLoop({
+          session,
+          prompt: expanded,
+          provider,
+          toolExecutor,
+          permissions,
+          emitter,
+          sessionStore,
+          options: {
+            maxTurns: runtime.maxTurns,
+            maxBudgetUsd: runtime.maxBudgetUsd,
+            contextWindow: runtime.contextWindow,
+            loopThreshold: runtime.loopThreshold,
+            model: runtime.model,
+            customPricing,
+            emitInit: false,
+          },
+        });
+        continue;
+      }
+      process.stderr.write(`Unknown command: ${name}\n`);
+      continue;
+    }
+    await runAgentLoop({
+      session,
+      prompt: line,
+      provider,
+      toolExecutor,
+      permissions,
+      emitter,
+      sessionStore,
+      options: {
+        maxTurns: runtime.maxTurns,
+        maxBudgetUsd: runtime.maxBudgetUsd,
+        contextWindow: runtime.contextWindow,
+        loopThreshold: runtime.loopThreshold,
+        model: runtime.model,
+        customPricing,
+        emitInit: false,
+      },
+    });
+  }
+  rl.close();
+  return 0;
+}

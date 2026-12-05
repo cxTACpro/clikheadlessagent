@@ -1,0 +1,15 @@
+{
+  "name": "clik-agent",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "clik-agent": "./bin/clik-agent.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
