@@ -22,6 +22,11 @@ export const DEFAULTS = {
 };
 
 export const MODEL_PRICING = {
+  'power-auto': { input: 0, output: 0 },
+  auto: { input: 0, output: 0 },
+  'big-pickle': { input: 0, output: 0 },
+  'kilo-auto/free': { input: 0, output: 0 },
+  'openrouter/free': { input: 0, output: 0 },
   'iceman-free': { input: 0, output: 0 },
   'beam-free': { input: 0, output: 0 },
   'flint-40b-free': { input: 0, output: 0 },
@@ -48,7 +53,7 @@ export const MODEL_PRICING = {
 function looksFree(model) {
   if (!model) return false;
   const m = String(model).toLowerCase();
-  return m.endsWith('-free') || m.includes(':free') || m.startsWith('blockrun-');
+  return m.endsWith('-free') || m.includes(':free') || m.endsWith('/free') || m.startsWith('blockrun-');
 }
 
 export function estimateCostUsd(model, inputTokens, outputTokens, customPricing) {

@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createMockServer, toolTurn, textTurn } from './mock-server.mjs';
+import { estimateCostUsd } from '../src/config.mjs';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'clik-agent.mjs');
 
@@ -38,6 +39,13 @@ function sessionFiles(dir) {
   if (!existsSync(sd)) return [];
   return readdirSync(sd).filter((f) => f.endsWith('.json'));
 }
+
+test('clik free aliases price at zero cost', () => {
+  for (const model of ['power-auto', 'auto', 'big-pickle', 'kilo-auto/free', 'openrouter/free', 'subq-savant-1.4-free', 'tinsel-alpha-free']) {
+    assert.equal(estimateCostUsd(model, 1000, 1000), 0, model);
+  }
+  assert.ok(estimateCostUsd('unknown-paid-model', 1000, 1000) > 0);
+});
 
 test('--max-turns 2 -> exit 3 max_turns', async () => {
   const dir = tmp();
