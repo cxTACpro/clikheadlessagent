@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline';
 import { join, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { loadRuntimeConfig, DEFAULTS } from './config.mjs';
 import {
   createPermissionChecker,
