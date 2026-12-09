@@ -146,6 +146,7 @@ export function createToolExecutor({
   allowOutsideWorkspace = false,
   bashTimeoutMs = 30000,
   onCheckpoint,
+  extraTools = null, // { definitions: [], handlers: {} } — power/mcp/custom tools
 }) {
   const fsTools = createFsTools({ cwd, allowOutsideWorkspace, onCheckpoint });
   const searchTools = createSearchTools({ cwd, allowOutsideWorkspace });
@@ -155,11 +156,13 @@ export function createToolExecutor({
     ...fsTools,
     ...searchTools,
     ...bashTool,
+    ...(extraTools?.handlers || {}),
   };
+  const definitions = [...TOOL_DEFINITIONS, ...(extraTools?.definitions || [])];
 
   async function execute(name, args = {}, context = {}) {
     const tool = normalizeToolName(name);
-    const handler = handlers[tool];
+    const handler = handlers[tool] || handlers[name];
     if (!handler) {
       return { ok: false, error: `Unknown tool: ${name}` };
     }
@@ -171,5 +174,5 @@ export function createToolExecutor({
     }
   }
 
-  return { execute, tools: TOOL_DEFINITIONS };
+  return { execute, tools: definitions };
 }

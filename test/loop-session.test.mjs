@@ -77,7 +77,7 @@ test('--max-turns 2 -> exit 3 max_turns', async () => {
     assert.equal(obj.turns, 2);
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -110,7 +110,7 @@ test('--max-budget-usd circuit breaker -> exit 4', async () => {
     assert.equal(obj.exit_reason, 'max_budget');
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -142,7 +142,7 @@ test('loop detection: repeated identical tool call -> exit 5', async () => {
     assert.equal(obj.exit_reason, 'loop_detected');
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -210,7 +210,7 @@ test('context compaction at 80% threshold preserves system+diffs', async () => {
     }
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -289,7 +289,7 @@ test('session persistence: checkpoints, history, --resume, --continue', async ()
     assert.ok(msgs.some((m) => m.role === 'user' && m.content === 'make it'));
   } finally {
     await mock3.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -319,7 +319,7 @@ test('resume after --max-turns executes new turns', async () => {
     assert.equal(obj.result, 'resumed and done');
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -364,6 +364,6 @@ test('resume after loop_detected sends valid history (no dangling tool_calls)', 
     }
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });

@@ -16,6 +16,7 @@ export const DEFAULTS = {
   provider: 'openai',
   maxTurns: 20,
   maxBudgetUsd: null,
+  maxTimeS: null,
   contextWindow: 128000,
   loopThreshold: 3,
   bashTimeoutMs: 30000,

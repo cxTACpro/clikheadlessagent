@@ -13,6 +13,9 @@ export const READ_ONLY_TOOLS = new Set([
   'list_dir',
   'glob',
   'grep_search',
+  // web research is read-only by nature — no local mutation possible
+  'web_search',
+  'web_fetch',
 ]);
 
 export const MUTATING_FILE_TOOLS = new Set(['write_file', 'edit_file']);

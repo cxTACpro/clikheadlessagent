@@ -8,6 +8,7 @@ export const EXIT_CODES = {
   ERROR: 1,
   USAGE: 2,
   MAX_TURNS: 3,
+  TIME_BUDGET: 6,
   MAX_BUDGET: 4,
   LOOP_DETECTED: 5,
   INTERRUPTED: 130,
@@ -39,6 +40,7 @@ export async function runAgentLoop({
   const {
     maxTurns = 20,
     maxBudgetUsd = null,
+    maxTimeS = null,
     contextWindow = 128000,
     loopThreshold = 3,
     signal,
@@ -87,7 +89,15 @@ export async function runAgentLoop({
   const windowSigs = [];
   let turnsThisRun = 0;
 
+  const runT0 = Date.now();
+
   while (true) {
+    if (maxTimeS != null && Date.now() - runT0 > maxTimeS * 1000) {
+      save();
+      return finish('time_budget', EXIT_CODES.TIME_BUDGET, lastAssistantText(session), {
+        error: `Time budget (${maxTimeS}s) exceeded`,
+      });
+    }
     if (signal?.aborted) {
       save();
       return finish('interrupted', EXIT_CODES.INTERRUPTED, null, { error: 'Interrupted' });

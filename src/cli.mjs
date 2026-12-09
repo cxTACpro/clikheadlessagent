@@ -6,6 +6,10 @@ import {
   PERMISSION_MODES,
 } from './permissions.mjs';
 import { createToolExecutor } from './tools/index.mjs';
+import { createPowerTools } from './power-tools.mjs';
+import { createSpawnTools } from './spawn-tools.mjs';
+import { loadToolsConfig, buildShellTools, buildMcpTools } from './custom-tools.mjs';
+import { activityRunStart, activityRunEnd, notifyRunComplete } from './activity.mjs';
 import { createEmitter } from './emitter.mjs';
 import { createProviderClient } from './provider.mjs';
 import { createSessionStore } from './session.mjs';
@@ -29,7 +33,8 @@ Options:
   --permission-mode <mode>     suggest | auto-edit | full-auto | bypassPermissions | plan
   --allowedTools <rules>       Repeatable/comma-separated allow rules, e.g. "Bash(git diff:*)"
   --disallowedTools <rules>    Repeatable/comma-separated deny rules
-  --max-turns <n>              Max agent turns (default: ${DEFAULTS.maxTurns})
+  --max-turns <n>              Max agent turns (default: \${DEFAULTS.maxTurns})
+  --time-budget-s <n>          Wall-clock time budget in seconds (exit 6)
   --max-budget-usd <n>         Max spend in USD
   --context-window <n>         Context window tokens (default: ${DEFAULTS.contextWindow})
   --loop-threshold <n>         Repeated-call loop threshold (default: ${DEFAULTS.loopThreshold})
@@ -140,6 +145,12 @@ function parseArgs(argv) {
       opts.maxTurns = takeNumber(arg, '--max-turns');
     } else if (arg === '--max-budget-usd' || arg.startsWith('--max-budget-usd=')) {
       opts.maxBudgetUsd = takeNumber(arg, '--max-budget-usd');
+    } else if (arg === '--time-budget-s' || arg.startsWith('--time-budget-s=')) {
+      opts.maxTimeS = takeNumber(arg, '--time-budget-s');
+    } else if (arg === '--system-prompt' || arg.startsWith('--system-prompt=')) {
+      opts.systemPrompt = takeValue(arg).value;
+    } else if (arg === '--system-prompt-file' || arg.startsWith('--system-prompt-file=')) {
+      opts.systemPromptFile = takeValue(arg).value;
     } else if (arg === '--context-window' || arg.startsWith('--context-window=')) {
       opts.contextWindow = takeNumber(arg, '--context-window');
     } else if (arg === '--loop-threshold' || arg.startsWith('--loop-threshold=')) {
@@ -177,16 +188,25 @@ function readStdin() {
 }
 
 function buildSystemPrompt(config, opts, runtime) {
-  let prompt = `You are clik-agent, a headless autonomous coding agent running inside a workspace.
+  let prompt = `You are clik-agent, a fully autonomous headless coding agent. You complete tasks end-to-end without human input — there is no user available to answer questions mid-run. Make reasonable decisions and proceed.
 
-You have access to tools: read_file, write_file, edit_file, list_dir, glob, grep_search, bash.
+## Tools
+- read_file / write_file / edit_file — inspect and modify code. Prefer edit_file for targeted changes, write_file for new files.
+- list_dir / glob / grep_search — explore the workspace BEFORE editing. Never guess file contents.
+- bash — builds, tests, git, package managers, inspection. Verify your work: compile, lint, run tests.
+- web_search / web_fetch — current documentation, library versions, error messages, anything post-training. USE THEM when uncertain instead of guessing APIs.
+- mcp_* / custom tools — additional capabilities if present. They are real; use them.
 
-Rules:
-- Use tools to inspect and modify code. Be precise and minimal.
-- Always work inside the workspace root. Never escape it.
-- When a task is complete, respond with a concise summary and no further tool calls.
-- Prefer edit_file for targeted changes and write_file for new files.
-- Use bash for builds, tests, and inspection commands.`;
+## Operating principles
+1. EXPLORE FIRST: understand the codebase's conventions before writing anything. Read neighboring files. Mimic existing patterns, libraries, and style — never assume a library exists.
+2. VERIFY RELENTLESSLY: after every meaningful change run the project's own verification (build/test/lint). A task is not done because code is written — it is done when verification passes. If something fails, diagnose and fix; do not stop at first error.
+3. AUTONOMY: never ask questions, never say "I would need to" — decide, act, verify, report. If one approach fails, try another. Exhaust reasonable options before declaring blockage.
+4. MINIMAL DIFFS: change what the task requires, nothing more. No drive-by refactors, no unrequested reformatting, no deleting existing comments.
+5. SAFETY: never destructive (no rm -rf, force-push, history rewrites, dropping data). Never commit secrets. Stay inside the workspace.
+6. EVIDENCE OVER SPECULATION: measure, read, test — then conclude. Report what you verified, not what you hope.
+
+## Completion
+When the task is verifiably complete, respond with a concise summary (what changed, what you verified, anything notably left) and make no further tool calls.`;
 
   if (opts.permissionMode === 'plan') {
     prompt +=
@@ -228,6 +248,7 @@ export async function runCli(argv) {
       baseUrl: opts.baseUrl,
       apiKey: opts.apiKey,
       maxTurns: opts.maxTurns,
+      maxTimeS: opts.maxTimeS,
       maxBudgetUsd: opts.maxBudgetUsd,
       contextWindow: opts.contextWindow,
       loopThreshold: opts.loopThreshold,
@@ -276,7 +297,15 @@ export async function runCli(argv) {
     return EXIT_CODES.USAGE;
   }
 
-  const systemPrompt = buildSystemPrompt(runtime, opts, runtime);
+  let systemPrompt = buildSystemPrompt(runtime, opts, runtime);
+  if (opts.systemPromptFile) {
+    try { systemPrompt = readFileSync(opts.systemPromptFile, 'utf8'); } catch (e) {
+      process.stderr.write(`error: cannot read --system-prompt-file: ${e.message}
+`);
+      process.exit(2);
+    }
+  }
+  if (opts.systemPrompt) systemPrompt = opts.systemPrompt;
 
   let session;
   if (opts.resume) {
@@ -313,11 +342,33 @@ export async function runCli(argv) {
     sessionId: session.id,
   });
 
+  // power tools + skill-user extensibility (mcp servers + custom shell tools)
+  const power = createPowerTools();
+  const toolsConfig = opts.bare ? { mcpServers: [], shellTools: [] } : loadToolsConfig(cwd);
+  if (toolsConfig.__error) {
+    process.stderr.write(`warning: ${toolsConfig.__path}: ${toolsConfig.__error}
+`);
+  }
+  const shell = buildShellTools(toolsConfig, cwd);
+  const mcp = await buildMcpTools(toolsConfig, { cwd });
+  for (const e of [...shell.errors, ...mcp.errors]) {
+    process.stderr.write(`warning: custom tool: ${e}
+`);
+  }
+  const spawner = createSpawnTools({ cwd, permissionMode });
+  const extraTools = {
+    definitions: [...power.definitions, ...spawner.definitions, ...shell.definitions, ...mcp.definitions],
+    handlers: { ...power.handlers, ...spawner.handlers, ...shell.handlers, ...mcp.handlers },
+  };
+  const killMcp = () => { for (const c of mcp.clients) { try { c.kill(); } catch {} } };
+  process.once('exit', killMcp);
+
   const toolExecutor = createToolExecutor({
     cwd,
     allowOutsideWorkspace: permissionMode === 'bypassPermissions',
     bashTimeoutMs: runtime.bashTimeoutMs,
     onCheckpoint: (cp) => sessionStore.recordCheckpoint(session, cp),
+    extraTools,
   });
 
   if (headless) {
@@ -332,6 +383,13 @@ export async function runCli(argv) {
     const onSigint = () => controller.abort();
     process.once('SIGINT', onSigint);
     try {
+      activityRunStart({
+        sessionId: session.id,
+        model: runtime.model,
+        prompt: prompt ?? '',
+        cwd,
+        permissionMode,
+      });
       const result = await runAgentLoop({
         session,
         prompt: prompt ?? '',
@@ -343,6 +401,7 @@ export async function runCli(argv) {
         options: {
           maxTurns: runtime.maxTurns,
           maxBudgetUsd: runtime.maxBudgetUsd,
+          maxTimeS: runtime.maxTimeS,
           contextWindow: runtime.contextWindow,
           loopThreshold: runtime.loopThreshold,
           model: runtime.model,
@@ -351,6 +410,22 @@ export async function runCli(argv) {
           signal: controller.signal,
         },
       });
+      activityRunEnd({
+        sessionId: session.id,
+        model: runtime.model,
+        exitReason: result.exit_reason,
+        exitCode: result.exit_code,
+        turns: result.turns,
+        tokenUsage: result.token_usage,
+        summary: typeof result.result === 'string' ? result.result : '',
+      });
+      notifyRunComplete({
+        exitReason: result.exit_reason,
+        exitCode: result.exit_code,
+        model: runtime.model,
+        summary: typeof result.result === 'string' ? result.result : '',
+      });
+      killMcp();
       return result.exit_code;
     } finally {
       process.removeListener('SIGINT', onSigint);
@@ -478,6 +553,7 @@ async function runRepl({
           options: {
             maxTurns: runtime.maxTurns,
             maxBudgetUsd: runtime.maxBudgetUsd,
+            maxTimeS: runtime.maxTimeS,
             contextWindow: runtime.contextWindow,
             loopThreshold: runtime.loopThreshold,
             model: runtime.model,

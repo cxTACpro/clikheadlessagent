@@ -236,6 +236,6 @@ test('E2E: plan mode blocks write_file, file not created, exits 0', async () => 
     assert.ok(!denied.ok);
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });

@@ -85,11 +85,11 @@ test('stream-json E2E: piped stdin, full event sequence', async () => {
     assert.match(fin.result, /hello/);
     // verify request reached mock server with tools
     assert.equal(mock2.requests.length, 2);
-    assert.ok(mock2.requests[0].body.tools.length >= 7);
+    assert.ok(mock2.requests[0].body.tools.length >= 10);
     assert.equal(mock2.requests[0].body.stream, true);
   } finally {
     await mock2.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -112,7 +112,7 @@ test('--output-format json: single object', async () => {
     assert.equal(typeof obj.cost, 'number');
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -152,7 +152,7 @@ test('text format: clean stdout, verbose diagnostics on stderr', async () => {
     assert.match(verbose.stderr, /\[tool_result\] read_file ok=true/);
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -188,7 +188,7 @@ test('--bare omits AGENTS.md/memory/commands; non-bare loads them', async () => 
     assert.equal(mock.requests[1].body.model, 'iceman-free');
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -220,7 +220,7 @@ test('invalid flags exit 2; provider failure exit 1', async () => {
     assert.equal(obj.exit_reason, 'error');
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -262,9 +262,9 @@ test('--cwd and --session-dir flags', async () => {
     );
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(work, { recursive: true, force: true });
-    rmSync(sessDir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
+    try { rmSync(work, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
+    try { rmSync(sessDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -281,7 +281,7 @@ test('stdin + positional prompt combined', async () => {
     assert.equal(userMsg.content, 'stdin ctx\n\ndo task');
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
 
@@ -290,7 +290,7 @@ test('empty stdin with -p exits 2', async () => {
   const { code, stderr } = await runCli(['-p', '--bare'], { cwd: dir, input: '' });
   assert.equal(code, 2);
   assert.match(stderr, /no prompt/);
-  rmSync(dir, { recursive: true, force: true });
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('init event includes bare, tools, resumed', async () => {
@@ -305,7 +305,7 @@ test('init event includes bare, tools, resumed', async () => {
     const init1 = e1.find((e) => e.type === 'init');
     assert.equal(init1.bare, true);
     assert.ok(init1.tools.includes('read_file'));
-    assert.equal(init1.tools.length, 7);
+    assert.equal(init1.tools.length, 10);
     assert.equal(init1.resumed, false);
 
     const sid = e1.find((e) => e.type === 'final_result').session_id;
@@ -328,6 +328,6 @@ test('init event includes bare, tools, resumed', async () => {
     assert.equal(init2.resumed, true);
   } finally {
     await mock.close();
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });

@@ -35,7 +35,7 @@ test('read_file: line ranges, numbering', async () => {
   assert.ok(r.output.text.includes('3 | gamma'));
   assert.ok(!r.output.text.includes('1 | alpha'));
   assert.equal(r.output.total_lines, 4);
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('read_file: binary detection', async () => {
@@ -44,7 +44,7 @@ test('read_file: binary detection', async () => {
   const r = await exec.execute('read_file', { path: 'b.bin' });
   assert.ok(r.ok);
   assert.equal(r.output.binary, true);
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('read_file: truncation at 500 lines', async () => {
@@ -53,7 +53,7 @@ test('read_file: truncation at 500 lines', async () => {
   const r = await exec.execute('read_file', { path: 'big.txt' });
   assert.ok(r.ok);
   assert.equal(r.output.truncated, true);
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('write_file: creates nested dirs, diff, checkpoint', async () => {
@@ -69,7 +69,7 @@ test('write_file: creates nested dirs, diff, checkpoint', async () => {
   assert.ok(r.output.diff.includes('+hello'));
   assert.equal(checkpoints.length, 1);
   assert.equal(checkpoints[0].existed, false);
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('edit_file: single replacement + unified diff', async () => {
@@ -86,7 +86,7 @@ test('edit_file: single replacement + unified diff', async () => {
   assert.ok(r.output.diff.includes('+BBB'));
   assert.ok(r.output.diff.includes('@@'));
   assert.equal(checkpoints.length, 1);
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('edit_file: errors', async () => {
@@ -132,7 +132,7 @@ test('edit_file: errors', async () => {
     new_string: 'X',
   });
   assert.match(identical.error, /identical/);
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('edit_file: preserves CRLF endings', async () => {
@@ -146,7 +146,7 @@ test('edit_file: preserves CRLF endings', async () => {
   assert.ok(r.ok);
   const after = readFileSync(join(cwd, 'win.txt'), 'utf8');
   assert.equal(after, 'L1\r\nL2\r\nline3\r\n');
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('createUnifiedDiff produces hunk headers', () => {
@@ -170,7 +170,7 @@ test('list_dir sorted, skips node_modules/.git', async () => {
   assert.ok(r.output.listing.includes('[dir] src'));
   assert.ok(r.output.listing.includes('[file] b.txt'));
   assert.ok(!r.output.listing.includes('node_modules'));
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('glob: **, *, {a,b}', async () => {
@@ -183,7 +183,7 @@ test('glob: **, *, {a,b}', async () => {
   assert.deepEqual(js.output.matches.sort(), ['src/a.js', 'src/deep/b.js']);
   const brace = await exec.execute('glob', { pattern: 'src/*.{js,ts}' });
   assert.deepEqual(brace.output.matches.sort(), ['src/a.js', 'src/c.ts']);
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('grep_search: regex, case-insensitive, glob filter, context', async () => {
@@ -207,7 +207,7 @@ test('grep_search: regex, case-insensitive, glob filter, context', async () => {
   });
   assert.ok(ctx.output.output.includes('a.txt:1:hello'));
   assert.ok(ctx.output.output.includes('a.txt:3:bye'));
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('bash: cwd lock, timeout, truncation', async () => {
@@ -238,7 +238,7 @@ test('bash: cwd lock, timeout, truncation', async () => {
   assert.equal(big.output.truncated, true);
   assert.ok(big.output.stdout.length < 40000);
   assert.ok(big.output.stdout.includes('[truncated'));
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('edit_file on 3000-line file: fast, accurate @@ line numbers', async () => {
@@ -261,7 +261,7 @@ test('edit_file on 3000-line file: fast, accurate @@ line numbers', async () => 
   const content = readFileSync(join(cwd, 'huge.txt'), 'utf8').split('\n');
   assert.equal(content[1499], 'NEW_LINE_1500');
   assert.equal(content.length, 3000);
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
 
 test('read_file truncated at 500 lines reports end_line 500', async () => {
@@ -274,5 +274,5 @@ test('read_file truncated at 500 lines reports end_line 500', async () => {
   assert.ok(r.ok);
   assert.equal(r.output.truncated, true);
   assert.equal(r.output.end_line, 500);
-  rmSync(cwd, { recursive: true, force: true });
+  try { rmSync(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
 });
