@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // fleet.mjs — one-command specialist fleet orchestration.
 // usage: node fleet.mjs tasks.json [--cwd dir] [--parallel n]
-// tasks.json: [{ id, prompt, preset?, system_prompt?, model?, timeout_s?, cwd? }]
+// tasks.json: [{ id, prompt, preset?, system_prompt?, model?, timeout_s?, max_turns?, cwd? }]
 // preset names resolve to presets/<name>.md in this repo.
 // output: fleet-report.json in cwd + stdout summary line. honest failures always.
 
@@ -54,8 +54,11 @@ function extractTranscript(cwd, sessionId) {
 function runOne(task) {
   const cwd = resolve(fleetCwd, task.cwd || '.');
   const timeoutS = Math.min(Number(task.timeout_s) || 600, 1800);
-  const cli = [BIN, '-p', '--bare', '--permission-mode', task.permission_mode || 'full-auto',
-    '--model', task.model || 'power-auto', '--output-format', 'json', '--cwd', cwd];
+  const childTimeBudgetS = Math.max(1, timeoutS - 3);
+  const cli = [BIN, '-p', '--bare', '--stable', '--permission-mode', task.permission_mode || 'full-auto',
+    '--model', task.model || 'power-auto', '--output-format', 'stream-json',
+    '--max-turns', String(task.max_turns || 8), '--time-budget-s', String(childTimeBudgetS),
+    '--cwd', cwd];
   let sp = task.system_prompt || null;
   if (task.preset) {
     const pf = join(HERE, 'presets', task.preset.replace(/\.md$/, '') + '.md');
@@ -70,23 +73,64 @@ function runOne(task) {
     try {
       for (const f of readdirSync(join(cwd, '.clik-agent', 'sessions'))) before.add(f);
     } catch {}
+    let lastProgress = Date.now();
     const child = spawn(process.execPath, cli, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
-    child.stdout.on('data', (c) => { if (out.length < 65536) out += c; });
-    const killer = setTimeout(() => { try { child.kill(); } catch {} }, timeoutS * 1000);
+    child.stdout.on('data', (c) => {
+      if (out.length < 262144) out += c;
+      lastProgress = Date.now(); // live stream events = proof of life
+      if (process.env.FLEET_DEBUG) process.stderr.write(`[dbg ${task.id}] stdout+${c.length}B
+`);
+    });
+    // activity-aware timeout: kill on SILENCE, not on clock. progress =
+    // stdout stream events OR pinned session mtime. hard cap at 4x timeout.
+    // pin THIS child's session file: siblings share cwd — their progress must
+    // not shield this child's silence. first new session file = ours.
+    let pinnedSession = null;
+    const progressTimer = setInterval(() => {
+      try {
+        const dir = join(cwd, '.clik-agent', 'sessions');
+        if (!pinnedSession) {
+          for (const f of readdirSync(dir)) {
+            if (f.endsWith('.json') && !before.has(f)) { pinnedSession = f; break; }
+          }
+        }
+        if (pinnedSession) {
+          const mt = statSync(join(dir, pinnedSession)).mtimeMs;
+          if (mt > lastProgress) lastProgress = mt;
+        }
+      } catch {}
+      const silentMs = Date.now() - lastProgress;
+      const totalMs = Date.now() - t0;
+      if (process.env.FLEET_DEBUG) process.stderr.write(`[dbg ${task.id}] silent=${Math.round(silentMs/1000)}s total=${Math.round(totalMs/1000)}s
+`);
+      const silenceCap = Math.max(timeoutS, 45) * 1000; // free-lane first-token latency floor
+      if (silentMs > silenceCap || totalMs > Math.max(timeoutS, 45) * 4000) {
+        try { child.kill(); } catch {}
+      }
+    }, 2000);
+    progressTimer.unref();
     child.on('error', (e) => {
-      clearTimeout(killer);
+      clearInterval(progressTimer);
       res({ id: task.id || '?', ok: false, error: 'spawn failed: ' + e.message, elapsed_ms: Date.now() - t0 });
     });
     child.on('close', (code) => {
-      clearTimeout(killer);
+      clearInterval(progressTimer);
       const elapsed_ms = Date.now() - t0;
       let parsed = null;
-      const trimmed = out.trim();
-      const start = trimmed.lastIndexOf('{"result"');
-      for (const candidate of [start !== -1 ? trimmed.slice(start) : null, trimmed]) {
-        if (!candidate) continue;
-        try { parsed = JSON.parse(candidate); break; } catch {}
+      for (const line of out.split('\n')) {
+        if (line.includes('"type":"final_result"')) {
+          try {
+            const ev = JSON.parse(line);
+            parsed = ev.payload && typeof ev.payload === 'object' ? { ...ev.payload, ...ev } : ev;
+          } catch {}
+        }
+      }
+      if (!parsed) {
+        // fallback: bare json object (older format / truncation)
+        const trimmed = out.trim();
+        const start = trimmed.lastIndexOf('{"result"');
+        if (start !== -1) { try { parsed = JSON.parse(trimmed.slice(start)); } catch {} }
       }
       const r = { id: task.id || '?', elapsed_ms };
       if (parsed) {
@@ -115,7 +159,7 @@ function runOne(task) {
               if (tail) {
                 r.child_session = r.child_session || id2;
                 r.salvaged_transcript = tail;
-                r.resume_hint = `node bin/clik-agent.mjs -p --bare --resume ${id2} --cwd "${cwd}" "finalize: report findings so far"`;
+                r.resume_hint = `node bin/clik-agent.mjs -p --bare --stable --resume ${id2} --cwd "${cwd}" "finalize: report findings so far"`;
               }
               break;
             }
@@ -133,8 +177,10 @@ async function attemptResume(r, task) {
   if (!r.child_session) return r;
   const cwd = resolve(fleetCwd, task.cwd || '.');
   const finalizeTimeout = Math.min(Number(task.timeout_s) || 600, 300);
-  const cli = [BIN, '-p', '--bare', '--permission-mode', task.permission_mode || 'full-auto',
+  const resumeBudgetS = Math.max(5, Math.min(finalizeTimeout, 120));
+  const cli = [BIN, '-p', '--bare', '--stable', '--permission-mode', task.permission_mode || 'full-auto',
     '--model', task.model || 'power-auto', '--output-format', 'json', '--cwd', cwd,
+    '--max-turns', '2', '--time-budget-s', String(resumeBudgetS),
     '--resume', r.child_session,
     'finalize now: report concrete findings/artifacts produced so far, terse. no new work.'];
   return new Promise((res) => {
