@@ -25,6 +25,8 @@ const optVal = (name, dflt) => {
 };
 const fleetCwd = resolve(optVal('--cwd', process.cwd()));
 const MAXPAR = Math.min(Number(optVal('--parallel', 4)), 8);
+const DEADLINE_S = Number(optVal('--deadline', 0)); // 0 = no fleet-wide cap
+const fleetT0 = Date.now();
 
 const tasks = JSON.parse(readFileSync(tasksFile, 'utf8'));
 if (!Array.isArray(tasks) || !tasks.length) {
@@ -125,15 +127,65 @@ function runOne(task) {
   });
 }
 
+async function attemptResume(r, task) {
+  // honesty chain completion: failed child with a session gets ONE automatic
+  // finalize attempt — partial work never wasted, failure never faked.
+  if (!r.child_session) return r;
+  const cwd = resolve(fleetCwd, task.cwd || '.');
+  const finalizeTimeout = Math.min(Number(task.timeout_s) || 600, 300);
+  const cli = [BIN, '-p', '--bare', '--permission-mode', task.permission_mode || 'full-auto',
+    '--model', task.model || 'power-auto', '--output-format', 'json', '--cwd', cwd,
+    '--resume', r.child_session,
+    'finalize now: report concrete findings/artifacts produced so far, terse. no new work.'];
+  return new Promise((res) => {
+    const child = spawn(process.execPath, cli, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (c) => { if (out.length < 65536) out += c; });
+    const killer = setTimeout(() => { try { child.kill(); } catch {} }, finalizeTimeout * 1000);
+    child.on('error', () => { clearTimeout(killer); res(r); });
+    child.on('close', () => {
+      clearTimeout(killer);
+      const trimmed = out.trim();
+      const start = trimmed.lastIndexOf('{"result"');
+      let parsed = null;
+      for (const candidate of [start !== -1 ? trimmed.slice(start) : null, trimmed]) {
+        if (!candidate) continue;
+        try { parsed = JSON.parse(candidate); break; } catch {}
+      }
+      if (parsed && parsed.result && String(parsed.result).trim()) {
+        res({
+          ...r,
+          ok: true,
+          recovered: true,
+          result: String(parsed.result).slice(0, 6000),
+          exit_reason: 'recovered_finalize',
+          original_error: r.error,
+          error: undefined,
+        });
+      } else {
+        res({ ...r, recovery_attempted: true });
+      }
+    });
+  });
+}
+
 const t0 = Date.now();
 const results = new Map();
 const queue = [...tasks];
 async function worker() {
   while (queue.length) {
+    if (DEADLINE_S && Date.now() - fleetT0 > DEADLINE_S * 1000) return;
     const t = queue.shift();
     if (!t) return;
-    results.set(t, await runOne(t));
-    process.stderr.write(`[fleet] done: ${t.id || '?'} (${results.size}/${tasks.length})\n`);
+    let r = await runOne(t);
+    if (!r.ok && r.child_session) {
+      process.stderr.write(`[fleet] recovering: ${t.id || '?'} via resume
+`);
+      r = await attemptResume(r, t);
+    }
+    results.set(t, r);
+    process.stderr.write(`[fleet] done: ${t.id || '?'} (${results.size}/${tasks.length})${r.recovered ? ' RECOVERED' : ''}
+`);
   }
 }
 await Promise.all(Array.from({ length: Math.min(MAXPAR, tasks.length) }, worker));
