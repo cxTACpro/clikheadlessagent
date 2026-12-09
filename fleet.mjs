@@ -1,0 +1,151 @@
+#!/usr/bin/env node
+// fleet.mjs — one-command specialist fleet orchestration.
+// usage: node fleet.mjs tasks.json [--cwd dir] [--parallel n]
+// tasks.json: [{ id, prompt, preset?, system_prompt?, model?, timeout_s?, cwd? }]
+// preset names resolve to presets/<name>.md in this repo.
+// output: fleet-report.json in cwd + stdout summary line. honest failures always.
+
+import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const BIN = join(HERE, 'bin', 'clik-agent.mjs');
+
+const args = process.argv.slice(2);
+const tasksFile = args[0];
+if (!tasksFile || !existsSync(tasksFile)) {
+  console.error('usage: node fleet.mjs tasks.json [--cwd dir] [--parallel n]');
+  process.exit(2);
+}
+const optVal = (name, dflt) => {
+  const i = args.indexOf(name);
+  return i !== -1 && args[i + 1] ? args[i + 1] : dflt;
+};
+const fleetCwd = resolve(optVal('--cwd', process.cwd()));
+const MAXPAR = Math.min(Number(optVal('--parallel', 4)), 8);
+
+const tasks = JSON.parse(readFileSync(tasksFile, 'utf8'));
+if (!Array.isArray(tasks) || !tasks.length) {
+  console.error('tasks.json must be a non-empty array');
+  process.exit(2);
+}
+
+function extractTranscript(cwd, sessionId) {
+  try {
+    const f = join(cwd, '.clik-agent', 'sessions', sessionId + '.json');
+    if (!existsSync(f)) return null;
+    const sess = JSON.parse(readFileSync(f, 'utf8'));
+    const parts = [];
+    for (const m of (sess.messages || []).slice(-30)) {
+      if (m.role === 'assistant' && typeof m.content === 'string' && m.content.trim()) {
+        parts.push('ASSISTANT: ' + m.content.trim().slice(0, 600));
+      } else if (m.role === 'assistant' && m.tool_calls) {
+        for (const tc of m.tool_calls) parts.push('TOOL_CALL: ' + tc.function?.name);
+      }
+    }
+    return parts.slice(-8).join('\n').slice(0, 1500) || null;
+  } catch { return null; }
+}
+
+function runOne(task) {
+  const cwd = resolve(fleetCwd, task.cwd || '.');
+  const timeoutS = Math.min(Number(task.timeout_s) || 600, 1800);
+  const cli = [BIN, '-p', '--bare', '--permission-mode', task.permission_mode || 'full-auto',
+    '--model', task.model || 'power-auto', '--output-format', 'json', '--cwd', cwd];
+  let sp = task.system_prompt || null;
+  if (task.preset) {
+    const pf = join(HERE, 'presets', task.preset.replace(/\.md$/, '') + '.md');
+    if (existsSync(pf)) sp = readFileSync(pf, 'utf8');
+  }
+  if (sp) cli.push('--system-prompt', sp);
+  cli.push(task.prompt);
+
+  return new Promise((res) => {
+    const t0 = Date.now();
+    const before = new Set();
+    try {
+      for (const f of readdirSync(join(cwd, '.clik-agent', 'sessions'))) before.add(f);
+    } catch {}
+    const child = spawn(process.execPath, cli, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (c) => { if (out.length < 65536) out += c; });
+    const killer = setTimeout(() => { try { child.kill(); } catch {} }, timeoutS * 1000);
+    child.on('error', (e) => {
+      clearTimeout(killer);
+      res({ id: task.id || '?', ok: false, error: 'spawn failed: ' + e.message, elapsed_ms: Date.now() - t0 });
+    });
+    child.on('close', (code) => {
+      clearTimeout(killer);
+      const elapsed_ms = Date.now() - t0;
+      let parsed = null;
+      const trimmed = out.trim();
+      const start = trimmed.lastIndexOf('{"result"');
+      for (const candidate of [start !== -1 ? trimmed.slice(start) : null, trimmed]) {
+        if (!candidate) continue;
+        try { parsed = JSON.parse(candidate); break; } catch {}
+      }
+      const r = { id: task.id || '?', elapsed_ms };
+      if (parsed) {
+        const empty = !parsed.result || !String(parsed.result).trim();
+        r.ok = parsed.exit_code === 0 && !empty;
+        r.exit_reason = parsed.exit_reason;
+        r.result = typeof parsed.result === 'string' ? parsed.result.slice(0, 6000) : null;
+        r.turns = parsed.turns;
+        r.tokens = parsed.token_usage?.total_tokens;
+        r.child_session = parsed.session_id;
+        if (!r.ok) {
+          r.error = empty && parsed.exit_code === 0 ? 'empty final payload' : `exit ${parsed.exit_code}: ${parsed.exit_reason || ''}`;
+        }
+      } else {
+        r.ok = false;
+        r.error = `died without report (exit ${code}${code === null ? ', killed' : ''})`;
+      }
+      if (!r.ok && !r.salvaged_transcript) {
+        // salvage: any new session file in child cwd
+        try {
+          const dir = join(cwd, '.clik-agent', 'sessions');
+          for (const f of readdirSync(dir)) {
+            if (f.endsWith('.json') && !before.has(f) && statSync(join(dir, f)).mtimeMs >= t0 - 2000) {
+              const id2 = f.slice(0, -5);
+              const tail = extractTranscript(cwd, id2);
+              if (tail) {
+                r.child_session = r.child_session || id2;
+                r.salvaged_transcript = tail;
+                r.resume_hint = `node bin/clik-agent.mjs -p --bare --resume ${id2} --cwd "${cwd}" "finalize: report findings so far"`;
+              }
+              break;
+            }
+          }
+        } catch {}
+      }
+      res(r);
+    });
+  });
+}
+
+const t0 = Date.now();
+const results = new Map();
+const queue = [...tasks];
+async function worker() {
+  while (queue.length) {
+    const t = queue.shift();
+    if (!t) return;
+    results.set(t, await runOne(t));
+    process.stderr.write(`[fleet] done: ${t.id || '?'} (${results.size}/${tasks.length})\n`);
+  }
+}
+await Promise.all(Array.from({ length: Math.min(MAXPAR, tasks.length) }, worker));
+
+const report = tasks.map((t) => results.get(t));
+const okCount = report.filter((r) => r.ok).length;
+const out = {
+  summary: `${okCount}/${report.length} ok in ${Date.now() - t0}ms`,
+  honest_failures: report.length - okCount,
+  results: report,
+};
+const reportPath = join(fleetCwd, 'fleet-report.json');
+writeFileSync(reportPath, JSON.stringify(out, null, 1));
+console.log(JSON.stringify({ summary: out.summary, report: reportPath }));
+process.exit(report.every((r) => !r.ok) ? 1 : 0);
