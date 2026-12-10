@@ -82,7 +82,7 @@ function spawnWorker(taskPath, repoRoot, lane, attempt) {
     }
   }
   console.log(`[boardd] spawn ${name} lane=${useLane} attempt=${attempt}`);
-  const child = spawn(process.execPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let out = '', err = '';
   child.stdout.on('data', d => { out += d; });
   child.stderr.on('data', d => { err += d; });
@@ -122,11 +122,44 @@ function pump() {
   }
 }
 
+// control commands — drop files in board/control/<name>.cmd:
+//   content "terminate:<taskname>"  kills running worker, marks terminated
+//   content "status"                writes board/control/status.report
+// devin-subagent analog: terminate = stop, status = inspect. tasks never
+// pause mid-flight (workers are one-shot processes — kill is the only honest op)
+function runControl(root) {
+  const cdir = path.join(root, 'board', 'control');
+  if (!fs.existsSync(cdir)) return;
+  for (const f of fs.readdirSync(cdir).filter(x => x.endsWith('.cmd'))) {
+    const fp = path.join(cdir, f);
+    let cmd;
+    try { cmd = fs.readFileSync(fp, 'utf8').trim(); } catch { continue; }
+    try { fs.unlinkSync(fp); } catch {}
+    if (cmd.startsWith('terminate:')) {
+      const name = cmd.slice(10).trim();
+      for (const [tp, info] of running) {
+        if (path.basename(tp, '.md') === name) {
+          try { process.kill(info.pid); } catch {}
+          running.delete(tp);
+          console.log(`[boardd] terminated ${name} pid=${info.pid}`);
+          appendState(root, `${name} TERMINATED by control command`);
+        }
+      }
+    } else if (cmd === 'status') {
+      const lines = [...running].map(([tp, i]) =>
+        `${path.basename(tp)} pid=${i.pid} lane=${i.lane} running ${Math.round((Date.now()-i.started)/1000)}s`);
+      lines.push(`queued: ${queued.length}`);
+      try { fs.writeFileSync(path.join(cdir, 'status.report'), lines.join(String.fromCharCode(10)) || 'idle'); } catch {}
+    }
+  }
+}
+
 function scan() {
   // resilience law: scan must NEVER crash the daemon. locked/partial/
   // malformed task files are skipped and retried next poll — an
   // unsupervised daemon that dies silently is worse than no daemon.
   for (const root of roots) {
+    try { runControl(root); } catch (e) { console.log(`[boardd] control error: ${String(e).slice(0, 60)}`); }
     try {
       const tdir = path.join(root, 'board', 'tasks');
       if (!fs.existsSync(tdir)) continue;
