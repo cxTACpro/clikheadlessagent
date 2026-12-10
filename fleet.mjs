@@ -7,6 +7,7 @@
 
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { parseSessionText } from './src/session.mjs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -53,7 +54,7 @@ function extractTranscript(cwd, sessionId) {
   try {
     const f = join(cwd, '.clik-agent', 'sessions', sessionId + '.json');
     if (!existsSync(f)) return null;
-    const sess = JSON.parse(readFileSync(f, 'utf8'));
+    const sess = parseSessionText(readFileSync(f, 'utf8'));
     const parts = [];
     for (const m of (sess.messages || []).slice(-30)) {
       if (m.role === 'assistant' && typeof m.content === 'string' && m.content.trim()) {

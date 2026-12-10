@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { parseSessionText } from '../src/session.mjs';
 import assert from 'node:assert/strict';
 import {
   mkdtempSync,
@@ -230,9 +231,7 @@ test('session persistence: checkpoints, history, --resume, --continue', async ()
     const sid = obj.session_id;
     const files = sessionFiles(dir);
     assert.ok(files.includes(`${sid}.json`));
-    const saved = JSON.parse(
-      readFileSync(join(dir, '.clik-agent', 'sessions', `${sid}.json`), 'utf8')
-    );
+    const saved = parseSessionText(readFileSync(join(dir, '.clik-agent', 'sessions', `${sid}.json`), 'utf8'));
     assert.equal(saved.checkpoints.length, 1);
     assert.equal(saved.checkpoints[0].path, 'made.txt');
     assert.ok(saved.recent_diffs[0].includes('+persisted'));
@@ -253,7 +252,7 @@ test('session persistence: checkpoints, history, --resume, --continue', async ()
         '--base-url',
         mock2.url,
         '--resume',
-        JSON.parse(
+        parseSessionText(
           readFileSync(
             join(dir, '.clik-agent', 'sessions', sessionFiles(dir)[0]),
             'utf8'

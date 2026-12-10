@@ -7,7 +7,53 @@ import {
   existsSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { homedir } from 'node:os';
+
+// --- transcript encryption at rest --------------------------------------
+// AES-256-GCM. key lives in ~/.clik-agent/session-key (auto-generated).
+// honest scope: protects transcripts from offline disk reads, backups,
+// sync folders, casual snooping. does NOT protect against malware running
+// as the user (key sits beside data) — that requires an OS keychain,
+// documented as residual risk. opt out: CLIK_SESSION_PLAINTEXT=1
+let cachedKey;
+function sessionKey() {
+  if (process.env.CLIK_SESSION_PLAINTEXT === '1') return null;
+  if (cachedKey !== undefined) return cachedKey;
+  try {
+    const dir = join(homedir(), '.clik-agent');
+    const kp = join(dir, 'session-key');
+    if (existsSync(kp)) {
+      cachedKey = Buffer.from(readFileSync(kp, 'utf8').trim(), 'hex');
+    } else {
+      mkdirSync(dir, { recursive: true });
+      cachedKey = randomBytes(32);
+      writeFileSync(kp, cachedKey.toString('hex'), { mode: 0o600 });
+    }
+  } catch { cachedKey = null; }
+  return cachedKey;
+}
+
+function encryptText(plain) {
+  const key = sessionKey();
+  if (!key) return plain;
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
+  return JSON.stringify({ clik_enc: 1, iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), data: data.toString('base64') });
+}
+
+// transparent reader: encrypted envelope -> decrypt; plaintext -> legacy passthrough
+export function parseSessionText(text) {
+  const obj = JSON.parse(text);
+  if (!obj || obj.clik_enc !== 1) return obj;
+  const key = sessionKey();
+  if (!key) throw new Error('session is encrypted but no key available');
+  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(obj.iv, 'base64'));
+  d.setAuthTag(Buffer.from(obj.tag, 'base64'));
+  const plain = Buffer.concat([d.update(Buffer.from(obj.data, 'base64')), d.final()]).toString('utf8');
+  return JSON.parse(plain);
+}
 
 export function createSessionStore({ sessionDir, enabled = true }) {
   function createSession({ cwd, model, permissionMode, bare, systemPrompt }) {
@@ -37,7 +83,7 @@ export function createSessionStore({ sessionDir, enabled = true }) {
     session.updated_at = new Date().toISOString();
     const tmp = join(sessionDir, `${session.id}.json.tmp`);
     const final = join(sessionDir, `${session.id}.json`);
-    writeFileSync(tmp, JSON.stringify(session, null, 2), 'utf8');
+    writeFileSync(tmp, encryptText(JSON.stringify(session, null, 2)), 'utf8');
     renameSync(tmp, final);
   }
 
@@ -46,7 +92,7 @@ export function createSessionStore({ sessionDir, enabled = true }) {
     if (!existsSync(path)) {
       throw new Error(`Session not found: ${sessionId}`);
     }
-    return JSON.parse(readFileSync(path, 'utf8'));
+    return parseSessionText(readFileSync(path, 'utf8'));
   }
 
   function loadLatestSession(cwd) {
@@ -57,7 +103,7 @@ export function createSessionStore({ sessionDir, enabled = true }) {
     const sessions = [];
     for (const f of files) {
       try {
-        sessions.push(JSON.parse(readFileSync(join(sessionDir, f), 'utf8')));
+        sessions.push(parseSessionText(readFileSync(join(sessionDir, f), 'utf8')));
       } catch {
         /* skip corrupt */
       }

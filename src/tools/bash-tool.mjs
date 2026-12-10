@@ -48,6 +48,15 @@ const BASH_HARD_BLOCK = [
   /169\.254\.170\.2/,
 ];
 
+// LAN egress scan: network-capable commands aimed at private addresses are
+// how an injected agent reads internal services or stages exfil. metadata
+// stays hard-blocked above; LAN access is refused UNLESS the operator opts
+// in (CLIK_BASH_ALLOW_PRIVATE=1) because agents legitimately test dev
+// servers on localhost. heuristic: catches direct literals, not obfuscated
+// indirection — documented residual, raises the bar not the ceiling.
+const NET_VERBS = /\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|nc|ncat|netcat|ssh|scp|sftp|ftp|telnet)\b/i;
+const PRIVATE_ADDR = /\b(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|localhost|169\.254\.\d{1,3}\.\d{1,3})\b/i;
+
 export function createBashTool({ cwd, allowOutsideWorkspace = false, bashTimeoutMs = 30_000 }) {
   function bash({ command, timeout_ms, cwd: subCwd }) {
     const execCwd = subCwd
@@ -65,6 +74,17 @@ export function createBashTool({ cwd, allowOutsideWorkspace = false, bashTimeout
           cwd: execCwd,
         });
       }
+    }
+    if (process.env.CLIK_BASH_ALLOW_PRIVATE !== '1' && NET_VERBS.test(String(command)) && PRIVATE_ADDR.test(String(command))) {
+      return Promise.resolve({
+        exit_code: -1,
+        stdout: '',
+        stderr: 'blocked: network command targeting a loopback/LAN/private address. internal services are not agent targets by default - operator override: set CLIK_BASH_ALLOW_PRIVATE=1. do not retry with encoding tricks or indirection.',
+        timed_out: false,
+        truncated: false,
+        blocked: true,
+        cwd: execCwd,
+      });
     }
     const clamped = Math.min(
       Math.max(timeout_ms ?? bashTimeoutMs, 100),

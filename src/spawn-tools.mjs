@@ -14,13 +14,14 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { parseSessionText } from './session.mjs';
 
 function extractTranscriptTail(cwd, sessionId, maxChars = 1500) {
   // honest salvage: pull what the child actually did/said from its session file
   try {
     const f = join(cwd, '.clik-agent', 'sessions', sessionId + '.json');
     if (!existsSync(f)) return null;
-    const sess = JSON.parse(readFileSync(f, 'utf8'));
+    const sess = parseSessionText(readFileSync(f, 'utf8'));
     const parts = [];
     for (const m of (sess.messages || []).slice(-30)) {
       if (m.role === 'assistant' && typeof m.content === 'string' && m.content.trim()) {
