@@ -35,3 +35,27 @@ probes during respawn window fail-closed — correct, clients retry.
 repo: github.com/cxTACpro/clikheadlessagent branch newworld.
 git identity per-commit: `-c user.name=cxTACpro -c user.email=cxTACpro@users.noreply.github.com`
 (global config intentionally never set).
+
+## wispbyte harness architecture (2026-12-10)
+
+two-file split: index.mjs = thin harness (updater + loader, rarely changes),
+core.dat = obfuscated brain (javascript-obfuscator + deflate + base64).
+
+why: hosting panel/shared infrastructure can browse files — monolith exposed
+vm keys, relay endpoints, routing intel in plaintext. harness shows nothing;
+core.dat yields no keys/ips/endpoints to casual reading (spot-verified:
+clik-vm-k3y, VM_KEY, 68.233.99.210, workers.dev all invisible in payload).
+
+maintenance flow:
+1. edit core.src.mjs (brain) or harness.template — NEVER the deployed copies
+2. `node build.mjs` in wispbyte-deploy -> writes core.dat + index.mjs
+3. update-server (home :2222) serves both; remote self-migrates within 10min
+
+boot chain: harness inflates core.dat -> data-url import -> brain runs.
+missing/corrupt core = 503 stub keeps port alive + retry loop.
+ANY file change = write + exit, container restarts clean.
+
+honest security note: obfuscation is deterrent-grade not encryption —
+a determined reader with node knowledge can inflate+deobfuscate. it defeats
+panel browsing, copy-paste theft, and casual inspection. that is the bar on
+free shared hosting. real secrecy = keep keys in env only (future hardening).
