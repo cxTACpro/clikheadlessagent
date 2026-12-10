@@ -24,13 +24,27 @@ subq suffices — quota is the scarce resource, not time.
 
 ### L1 — fleet roles per project
 
-victory-RE pipeline (evidence-loop machine):
-  tracer    reads newest trace/hooklog, extracts byte-level anomalies  re-deep
-  analyst   root-cause hypotheses, ranked by evidence fit              re-deep
-  patcher   implements ONE ranked hypothesis                           power-auto
-  critic    adversarial review: reject speculation without byte proof  qwen3.6
-  loop invariant: never patch without trace evidence; never theorize
-  after measurement exists. (mirrors CONTROL.bat doctrine)
+recomp pipeline — FRONTIER EXPLORATION not linear loop (correction 2026-12-10):
+  project state: correctness campaign at measurement ceiling, zero-diff
+  milestone hit, next = production splice harness. many ways to proceed
+  SIMULTANEOUSLY: splice harness / batchcrash class / jitlong noise /
+  opcode coverage tail (1.2%) / mem-helper paths / hook fidelity.
+  => architecture must be frontier-parallel, not single-file pipeline.
+
+  frontier ledger: board/frontier.md — one line per open branch with
+    {branch, evidence-state, blocking-measurement, last-probe-result}
+  probe workers    each chews ONE divergence class or failing candidate
+                   batch — scanverify output + trace bytes in prompt   re-deep
+  lifter patchers  opcode-family fixes — INDEPENDENT by construction,
+                   massively parallel (vex families, cvt, maskmov...)  power-auto
+  splice builder   the serial milestone: progressive substitution
+                   harness + verified_match.txt registry               power-auto
+  measurer         LOCAL python — never LLM. scanverify/svdet already
+                   exist; workers propose, machine measures, ledger
+                   records. LLM never claims — only proposes/hypothesizes.
+  invariant: every frontier branch must end in MEASURED evidence or be
+  killed. measurement is cheap+local; attention is expensive — spend it
+  only where measurement cannot decide.
 
 olevel pipeline (content-factory machine):
   miner     extract qp/ms structure per paper unit                     subq
