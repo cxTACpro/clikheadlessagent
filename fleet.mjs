@@ -28,6 +28,21 @@ const MAXPAR = Math.min(Number(optVal('--parallel', 4)), 8);
 const DEADLINE_S = Number(optVal('--deadline', 0)); // 0 = no fleet-wide cap
 const fleetT0 = Date.now();
 
+// lane warmup: cold power-auto path measures 8-17s. fire a 1-token ping the
+// moment the fleet starts so the ladder is hot before children need it.
+// fire-and-forget; failure harmless (children retry through cascade anyway).
+(function warmup() {
+  try {
+    const base = process.env.CLIK_BASE_URL || 'http://127.0.0.1:47615/v1';
+    const key = process.env.CLIK_API_KEY || 'clik-local-key-9f31ab';
+    fetch(base.replace(/\/$/, '') + '/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
+      body: JSON.stringify({ model: 'power-auto', messages: [{ role: 'user', content: 'say 0' }], max_tokens: 4 }),
+    }).catch(() => {});
+  } catch {}
+})();
+
 const tasks = JSON.parse(readFileSync(tasksFile, 'utf8'));
 if (!Array.isArray(tasks) || !tasks.length) {
   console.error('tasks.json must be a non-empty array');
