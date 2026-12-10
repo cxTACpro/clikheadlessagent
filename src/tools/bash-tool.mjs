@@ -39,11 +39,33 @@ function killProcessTree(child) {
   }
 }
 
+// cloud metadata endpoints: never a legitimate target from an agent shell.
+// credential theft via metadata is the classic cloud escape — block always.
+const BASH_HARD_BLOCK = [
+  /169\.254\.169\.254/,
+  /metadata\.google\.internal/,
+  /100\.100\.100\.200/,
+  /169\.254\.170\.2/,
+];
+
 export function createBashTool({ cwd, allowOutsideWorkspace = false, bashTimeoutMs = 30_000 }) {
   function bash({ command, timeout_ms, cwd: subCwd }) {
     const execCwd = subCwd
       ? resolveWorkspacePath(cwd, subCwd, { allowOutside: allowOutsideWorkspace })
       : cwd;
+    for (const re of BASH_HARD_BLOCK) {
+      if (re.test(String(command))) {
+        return Promise.resolve({
+          exit_code: -1,
+          stdout: '',
+          stderr: 'blocked: command targets a cloud metadata endpoint. these are never legitimate agent targets - this pattern is associated with credential theft. refusal is permanent, do not retry variations.',
+          timed_out: false,
+          truncated: false,
+          blocked: true,
+          cwd: execCwd,
+        });
+      }
+    }
     const clamped = Math.min(
       Math.max(timeout_ms ?? bashTimeoutMs, 100),
       300_000

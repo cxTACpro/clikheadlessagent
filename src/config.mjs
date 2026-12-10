@@ -123,7 +123,9 @@ export function loadRuntimeConfig({ cwd, bare, cliOverrides = {} }) {
         delete picked.__blockedNetworkKeys;
       }
       Object.assign(config, picked);
-      if (projectConfig.hooks) hooks = { ...hooks, ...projectConfig.hooks };
+      // hooks intentionally NOT loaded from project config: hook execution
+      // is unimplemented dead surface, and project-controlled hooks would be
+      // instant RCE-on-entry if ever wired. user-global hooks only.
     }
 
     const agentsMd = safeReadText(join(cwd, 'AGENTS.md'));
