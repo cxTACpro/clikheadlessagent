@@ -20,6 +20,7 @@ was measured, or was exploited. Read before touching the stack.
 | security | security/ | threat model, defenses, residuals |
 | operations | operations/ | deployment, lanes, debugging recipes |
 | evidence | evidence/ | measured truths, benchmarks |
+| missions | missions/ | active project context + frontier memory |
 
 ## critical first reads
 
@@ -27,3 +28,4 @@ was measured, or was exploited. Read before touching the stack.
 - security/threat-model.md — what we defend against
 - operations/deployment.md — how anything reaches production
 - evidence/truths.md — measured facts that kill wrong assumptions fast
+- missions/recomp.md � current recomp boot-chain frontier and banked traps
