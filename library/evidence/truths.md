@@ -33,3 +33,12 @@ canary file + hostile server + CLIK_SSRF_ALLOW_PRIVATE=1.
   routed zen through cloudflare (round 71).
 - public proxy lists ~99.9% dead. value is in the rotating survivors.
 - WARP pool NATs to 2 CF exits — rotation useless vs per-IP limits.
+
+## boardd live-trial verdicts (2026-12-10, real material)
+read-only analyst (power-auto+recomp-probe): PASS expert-grade — correct
+  batchcrash(attackable)/jitlong(inherent) separation, byte-level evidence
+  cited (0x14478ff20 rc C000001D), matched STATE.md ground truth.
+writing agent (power-auto+olevel-drafter): PASS production-grade — real
+  paper 4EB1/01 Jun2019 Q8, correct AO1/4/5 splits, markscheme granular.
+lane availability hazard: subq+freepool both 502 failover-exhausted same
+  afternoon — infrastructure outage class, escalate: head mandatory.
