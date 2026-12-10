@@ -82,3 +82,9 @@ mirrors recomp doctrine exactly: measurement must be local/machine.
 @attachment inlining + slash commands verified end-to-end: model returned
 exact token ATTACH-TEST-CONTENT-99 from attached file. spaces-in-path
 handled by longest-match trailing-word trimming. regression 51/51.
+
+## clik-orch live verification (2026-12-11)
+pipeline: chained transform correct. debate: judge verdict structured
+with confidence + caught truncated evidence (critical reading real).
+mapreduce: arithmetic exact 20 + marker. blackboard/heredoc lesson
+reinforced: files >8KB must use write tool never heredoc (3rd bite).
