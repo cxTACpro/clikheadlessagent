@@ -55,7 +55,17 @@ function appendState(repoRoot, line) {
 }
 
 function spawnWorker(taskPath, repoRoot, lane, attempt) {
-  const { meta, prompt } = parseTask(taskPath);
+  let parsed;
+  try {
+    parsed = parseTask(taskPath);
+  } catch (e) {
+    // task vanished mid-pump (renamed externally, transient lock) —
+    // drop silently, never crash the pump chain
+    console.log(`[boardd] vanished ${path.basename(taskPath)}: ${String(e).slice(0, 60)}`);
+    pump();
+    return;
+  }
+  const { meta, prompt } = parsed;
   const useLane = attempt === 2 && meta.escalate ? meta.escalate : lane;
   const name = path.basename(taskPath, '.md');
   const doneDir = path.join(repoRoot, 'board', 'done');
@@ -79,11 +89,22 @@ function spawnWorker(taskPath, repoRoot, lane, attempt) {
   running.set(taskPath, { pid: child.pid, started: Date.now(), lane: useLane });
   child.on('close', code => {
     running.delete(taskPath);
-    const ok = code === 0 && out.trim().length > 0;
+    // output validation: power-auto rotates across backends — weak ones
+    // hallucinate tool calls as TEXT instead of real tool use. detect
+    // the signature and treat as lane failure, not success. measured
+    // 2026-12-10: upstream leaked "process_single_item_agent" as content.
+    const body = out.trim();
+    const hallucinatedTools = /^\s*\{\s*"tool"\s*:/.test(body);
+    const ok = code === 0 && body.length > 0 && !hallucinatedTools;
     const head = `# ${name} — lane=${useLane} attempt=${attempt} exit=${code} ${ok ? 'OK' : 'FAIL'}\n`;
     if (!ok && attempt === 1 && meta.escalate) {
       console.log(`[boardd] ${name} failed — escalating to ${meta.escalate}`);
       queued.push({ taskPath, repoRoot, lane: meta.escalate, attempt: 2 });
+      return;
+    }
+    if (!ok && hallucinatedTools && attempt === 1 && !meta.escalate) {
+      console.log(`[boardd] ${name} hallucinated-tools — retrying, rotation may serve capable backend`);
+      queued.push({ taskPath, repoRoot, lane, attempt: 2 });
       return;
     }
     fs.writeFileSync(reportPath, head + out + (err ? `\n\n--- stderr tail ---\n` + err.slice(-2000) : ''));
