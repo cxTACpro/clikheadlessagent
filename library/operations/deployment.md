@@ -59,3 +59,19 @@ honest security note: obfuscation is deterrent-grade not encryption —
 a determined reader with node knowledge can inflate+deobfuscate. it defeats
 panel browsing, copy-paste theft, and casual inspection. that is the bar on
 free shared hosting. real secrecy = keep keys in env only (future hardening).
+
+## updater lineage trap (2026-12-10, cost: one failed migration)
+
+every updater generation validates the incoming file with a MARKER check.
+monolith-era required the literal string "x_cliklite". first harness build
+lacked it — monolith pulled every 10min, marker check failed, silently
+discarded. symptom: correct-url pulls in update-server log but zero change
+on remote, no core.dat pulls ever.
+
+laws:
+1. EVERY future artifact must carry the lineage marker string "x_cliklite"
+   in plaintext — even if meaningless to the new generation.
+2. when designing N+1 updaters, the acceptance check of generation N is
+   part of the deploy contract. changing it = breaking the chain.
+3. diagnosis recipe: pulls in log + no remote change = marker/validation
+   rejection on the remote side, not network failure.
