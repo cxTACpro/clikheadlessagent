@@ -46,3 +46,12 @@ escalate chain PROVEN live: freepool dead-lane failure auto-escalated to
 power-auto attempt=2, exact-output success both trials. self-healing real.
 freepool lane outage persistent all afternoon — treat as unavailable until
 wispbyte pool recovers; always declare escalate in task heads.
+
+## PROTOCOL TOLERANCE breakthrough (2026-12-10 late)
+weak backends hallucinate tool calls as text. loop.mjs now parses
+{"tool":...} content-shape and executes for real — incapability converted
+to capability. PROVEN: deepseek-v4.1-flash (confirmed hallucinator) read
+STATE.md correctly post-patch, replied exact heading + TOLERANCE-PROVEN.
+regression 51/51 green. DOCTRINE REVISED: lane tool-capability matrix now
+largely obsolete — ALL lanes agentic-capable through tolerance. re-deep
+viable for real trace analysis again.

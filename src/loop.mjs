@@ -177,6 +177,44 @@ Stop using tools now. Produce the best concise report possible using only eviden
 - include a short Gaps section rather than speculating`;
 }
 
+
+// protocol tolerance (2026-12-10): weak upstream backends emit tool calls as
+// TEXT content — {"tool": "read_file", "path": ...} or with nested
+// "arguments" object — instead of real tool_calls. measured live: deepseek
+// class hallucinates, power-auto rotation sometimes lands such backends.
+// rather than false-completing, parse the hallucinated call and execute it
+// for real. converts incapability into capability. bounded: ONE call per
+// response, known tools only, never fires when real tool_calls exist.
+const TOLERANT_TOOLS = new Set(['read_file', 'bash', 'grep_search', 'glob', 'write_file', 'list_dir', 'web_fetch', 'web_search']);
+function parseHallucinatedToolCall(content) {
+  if (typeof content !== 'string') return null;
+  const m = content.match(/\{\s*"tool"\s*:\s*"([a-z_]+)"[\s\S]*?\}/);
+  if (!m) return null;
+  const name = m[1];
+  if (!TOLERANT_TOOLS.has(name)) return null;
+  let obj;
+  try {
+    obj = JSON.parse(m[0]);
+  } catch {
+    // greedy regex may clip nested braces — try extending to balanced close
+    const start = content.indexOf(m[0]);
+    let depth = 0, end = -1;
+    for (let i = start; i < content.length; i++) {
+      if (content[i] === '{') depth++;
+      else if (content[i] === '}') { depth--; if (!depth) { end = i; break; } }
+    }
+    if (end === -1) return null;
+    try { obj = JSON.parse(content.slice(start, end + 1)); } catch { return null; }
+  }
+  const args = obj.arguments && typeof obj.arguments === 'object'
+    ? obj.arguments
+    : Object.fromEntries(Object.entries(obj).filter(([k]) => k !== 'tool' && k !== 'arguments'));
+  return {
+    id: 'halluc-' + Math.random().toString(36).slice(2, 10),
+    function: { name, arguments: JSON.stringify(args) },
+  };
+}
+
 export async function runAgentLoop({
   session,
   prompt,
@@ -435,6 +473,16 @@ export async function runAgentLoop({
 
     const assistant = assistantMessage(response);
     session.messages.push(assistant);
+
+    if (!response.toolCalls?.length) {
+      const halluc = parseHallucinatedToolCall(response.content);
+      if (halluc) {
+        // convert text-hallucination into real execution — the model meant
+        // to call a tool, honor the intent instead of false-completing
+        response.toolCalls = [halluc];
+        response.content = '';
+      }
+    }
 
     if (!response.toolCalls?.length) {
       save();
