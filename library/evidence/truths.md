@@ -55,3 +55,14 @@ STATE.md correctly post-patch, replied exact heading + TOLERANCE-PROVEN.
 regression 51/51 green. DOCTRINE REVISED: lane tool-capability matrix now
 largely obsolete — ALL lanes agentic-capable through tolerance. re-deep
 viable for real trace analysis again.
+
+## trust-tier refinement (2026-12-10 final rounds)
+tolerance makes all lanes agentic-CAPABLE but factuality still tiered:
+ro-v4 re-deep analysis fluent yet detail-level confabulation risk high
+(specific claims unverifiable, grep results possibly narrated not run).
+POWER-AUTO capable-backend remains accuracy gold standard when it lands.
+critic-tier verification stays mandatory regardless of lane — the loop
+is the truth machine, not any single model. writer/critic disagreement
+on 4EB1 AO-structure still unsettled — settlement task lane-cursed
+(3 attempts, lane flakes), replanted subq. lesson: max_turns 12 too low
+for read-heavy tasks, use 16-20.
