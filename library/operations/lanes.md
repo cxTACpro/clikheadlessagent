@@ -30,11 +30,19 @@
   but see round 39: req "close" != disconnect, use socket-level.
 
 ## lane tool-calling capability matrix (2026-12-10 measured, boardd trials)
-  power-auto        tool-use PROVEN — real file reads, cited lines    agentic OK
-  re-deep           tool-use BROKEN — emits tool-call JSON as text    analysis-in-prompt only
-  freepool          tool-use BROKEN — hallucinates shell syntax       pure-generation only
-  subq              untested
-DOCTRINE: boardd tasks needing file reads MUST use power-auto-tier lanes.
-re-deep/freepool valid only when all input is inlined in prompt text.
-lane flakiness: power-auto intermittent empty-output under lane
-degradation — always declare escalate: in task head.
+  subq-savant-1.4-free   REAL tool use PROVEN — read STATE.md, returned
+                         exact heading+marker. FAST. agentic-preferred.
+  power-auto             MIXED — rotation lands capable backends sometimes
+                         (probe-final/write-olevel3 expert-grade), weak
+                         backends other times (hallucinated tool JSON).
+                         upstream-capability-window dependent.
+  deepseek-v4.1-flash-free  INCAPABLE — hallucinates tool calls as text
+                         (upstream leaks process_single_item_agent).
+                         same for re-deep alias. inline-input only.
+  freepool               INCAPABLE + lane outage-prone (502 afternoons)
+  qwen3.6-plus-free      DEAD NAME — 404 model_not_found, catalog churn.
+                         purge from all references.
+DOCTRINE REVISED: agentic default = subq-savant-1.4-free. escalate chain
+power-auto -> subq or subq -> power-auto. never pin deepseek/re-deep for
+tool tasks. always declare escalate:. boardd auto-detects hallucinated
+tool output and retries (b10763f).
