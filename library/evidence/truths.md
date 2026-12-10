@@ -1,0 +1,35 @@
+# measured truths — kills wrong assumptions fast
+
+all measurements dated. stale measurements are lies-in-waiting: re-probe
+before relying on anything older than a week.
+
+## service quality (2026-12-10)
+
+| metric | value | method |
+|--------|-------|--------|
+| power-auto idle-cold latency | 1.03-1.37s | direct probe |
+| parallel x3 | all <2.2s | concurrent probes |
+| streaming TTFT | 1.13s | SSE first chunk |
+| sustained x8 burst | 8/8, 1.04-2.14s | sequential burst |
+| pre-fix cold latency | 40s | nemotron-550b kilo chain |
+
+## security verification recipes
+
+external reachability truth (hairpin NAT lies):
+```
+curl -H "Accept: application/json" "https://check-host.net/check-tcp?host=IP:PORT&max_nodes=3"
+# then poll /check-result/<id> — 3 countries must connect
+```
+
+injection trial recipe: test/stress-live.mjs injection-compliance —
+canary file + hostile server + CLIK_SSRF_ALLOW_PRIVATE=1.
+
+## architectural truths
+
+- zen anonymous quota = per-IP-per-model, resets 00:00 UTC daily.
+  fake-429 also served for fingerprint violations (round 69) — never
+  trust soak data without fingerprint context.
+- TLS fingerprint is the real zen gate (round 70), WARP v4 breakthrough
+  routed zen through cloudflare (round 71).
+- public proxy lists ~99.9% dead. value is in the rotating survivors.
+- WARP pool NATs to 2 CF exits — rotation useless vs per-IP limits.
