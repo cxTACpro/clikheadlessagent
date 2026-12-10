@@ -42,3 +42,7 @@ writing agent (power-auto+olevel-drafter): PASS production-grade — real
   paper 4EB1/01 Jun2019 Q8, correct AO1/4/5 splits, markscheme granular.
 lane availability hazard: subq+freepool both 502 failover-exhausted same
   afternoon — infrastructure outage class, escalate: head mandatory.
+escalate chain PROVEN live: freepool dead-lane failure auto-escalated to
+power-auto attempt=2, exact-output success both trials. self-healing real.
+freepool lane outage persistent all afternoon — treat as unavailable until
+wispbyte pool recovers; always declare escalate in task heads.
