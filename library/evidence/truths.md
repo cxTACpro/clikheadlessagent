@@ -66,3 +66,14 @@ is the truth machine, not any single model. writer/critic disagreement
 on 4EB1 AO-structure still unsettled — settlement task lane-cursed
 (3 attempts, lane flakes), replanted subq. lesson: max_turns 12 too low
 for read-heavy tasks, use 16-20.
+
+## CROWN EVIDENCE: source docs settle truth, never LLM-vs-LLM (2026-12-10)
+4EB1 writer claimed AO1/AO4/AO5 splits. critic agent confidently claimed
+AO4/AO5 DO NOT EXIST (spec = AO1/2/3 only). DIRECT extraction of real
+markscheme 4EB1_01R_msc_20190307.pdf proves ALL FIVE AOs exist with
+definitions matching writer exactly (AO4=form/tone/register, AO5=vocab/
+sentence/SPaG). WRITER RIGHT, CRITIC HALLUCINATED the correction.
+doctrine final form: critic loops surface disagreement — they CANNOT
+settle it. settlement requires source-document evidence extraction.
+LLM grading LLM is a disagreement-detector not a truth-machine.
+mirrors recomp doctrine exactly: measurement must be local/machine.
