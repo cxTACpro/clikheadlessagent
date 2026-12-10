@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline';
 import { join, resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { readFileSync, statSync } from 'node:fs';
 import { loadRuntimeConfig, DEFAULTS } from './config.mjs';
 import {
   createPermissionChecker,
@@ -310,6 +311,54 @@ export async function runCli(argv) {
 
   let headless = opts.print;
   let prompt;
+
+  // prompt expansion pass (opencode-parity, light):
+  //   @path/in/prompt  -> file contents inlined as fenced attachment (<=200kb)
+  //   /cmd rest        -> user-defined slash commands from
+  //                       .clik-agent.commands.json or ~/.clik-agent/commands.json
+  function expandPrompt(input, cwdBase) {
+    if (!input) return input;
+    let out = input;
+    const slashMatch = out.match(/^\/(\w[\w-]*)\s*([\s\S]*)$/);
+    if (slashMatch) {
+      for (const cp of [
+        join(cwdBase, '.clik-agent.commands.json'),
+        join(homedir(), '.clik-agent', 'commands.json'),
+      ]) {
+        try {
+          const cmds = JSON.parse(readFileSync(cp, 'utf8'));
+          if (cmds[slashMatch[1]]) {
+            out = cmds[slashMatch[1]] + (slashMatch[2] ? '\n' + slashMatch[2] : '');
+            process.stderr.write('[clik] slash command /' + slashMatch[1] + ' expanded\n');
+            break;
+          }
+        } catch { /* no command file */ }
+      }
+    }
+    // @attachments: capture greedy incl. spaces, then trim trailing words
+    // until a real file resolves — handles windows paths with spaces while
+    // not swallowing trailing prompt text. longest-match-wins semantics.
+    out = out.replace(/@((?:[A-Za-z]:)?[\w./\\ -]{3,240})/g, (m0, p1raw) => {
+      let cand = p1raw;
+      for (let guard = 0; guard < 24 && cand; guard++) {
+        try {
+          const fp = resolve(cwdBase, cand);
+          const st = statSync(fp);
+          if (st.isFile() && st.size <= 200 * 1024) {
+            const body = readFileSync(fp, 'utf8');
+            const rest = p1raw.slice(cand.length);
+            return '\n--- attachment: ' + cand + ' ---\n' + body + '\n--- end attachment ---\n' + rest;
+          }
+        } catch { /* keep trimming */ }
+        const sp = cand.lastIndexOf(' ');
+        if (sp === -1) break;
+        cand = cand.slice(0, sp);
+      }
+      return m0;
+    });
+    return out;
+  }
+
   if (!process.stdin.isTTY) {
     const stdinText = (await readStdin()).trim();
     if (stdinText && opts.prompt) {
@@ -321,6 +370,8 @@ export async function runCli(argv) {
   } else {
     prompt = opts.prompt;
   }
+  prompt = expandPrompt(prompt, cwd);
+
   if (headless && !prompt && !opts.continueSession && !opts.resume) {
     process.stderr.write('Error: no prompt provided (pass a prompt or pipe stdin)\n');
     return EXIT_CODES.USAGE;

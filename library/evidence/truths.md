@@ -77,3 +77,8 @@ doctrine final form: critic loops surface disagreement — they CANNOT
 settle it. settlement requires source-document evidence extraction.
 LLM grading LLM is a disagreement-detector not a truth-machine.
 mirrors recomp doctrine exactly: measurement must be local/machine.
+
+## prompt expansion live-verified (2026-12-11)
+@attachment inlining + slash commands verified end-to-end: model returned
+exact token ATTACH-TEST-CONTENT-99 from attached file. spaces-in-path
+handled by longest-match trailing-word trimming. regression 51/51.

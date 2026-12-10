@@ -8,22 +8,9 @@
     },
     "preset": "bare",
     "score": 1,
-    "ms": 127944,
+    "ms": 34724,
     "code": 0,
     "outHead": "BENCH-MARKER-7741"
-  },
-  {
-    "lane": "subq-savant-1.4-free",
-    "task": {
-      "id": "fidelity-extract",
-      "prompt": "Use ONLY read_file tool. Read first 30 lines of C:/Users/Tahseen Rizzler/Downloads/deob/STATE.md. Reply with EXACTLY the first heading line you see, nothing else.",
-      "kind": "extraction"
-    },
-    "preset": "recomp-probe",
-    "score": 0,
-    "ms": 145450,
-    "code": 0,
-    "outHead": "# Recomp Divergence Analysis: STUBBED_THUNK_18 / STUBBED_THUNK_19 in TA1Outputs"
   },
   {
     "lane": "subq-savant-1.4-free",
@@ -34,48 +21,9 @@
     },
     "preset": "bare",
     "score": 1,
-    "ms": 38602,
+    "ms": 542,
     "code": 0,
     "outHead": "A `jmp` tailcall reuses the caller's return address already on the stack (RSP un"
-  },
-  {
-    "lane": "subq-savant-1.4-free",
-    "task": {
-      "id": "writing-structured",
-      "prompt": "No tools. Explain batch production in exactly 2 bullet points, each starting with \"- \" and under 15 words. nothing else.",
-      "kind": "writing"
-    },
-    "preset": "bare",
-    "score": 1,
-    "ms": 19127,
-    "code": 0,
-    "outHead": "- Production scheduling with fleet.mjs orchestrating parallel task execution via"
-  },
-  {
-    "lane": "subq-savant-1.4-free",
-    "task": {
-      "id": "fidelity-extract",
-      "prompt": "Use ONLY read_file tool. Read first 30 lines of C:/Users/Tahseen Rizzler/Downloads/deob/STATE.md. Reply with EXACTLY the first heading line you see, nothing else.",
-      "kind": "extraction"
-    },
-    "preset": "bare",
-    "score": 0,
-    "ms": 186319,
-    "code": 5,
-    "outHead": "The user wants me to read the first 30 lines of a specific file and reply with e"
-  },
-  {
-    "lane": "subq-savant-1.4-free",
-    "task": {
-      "id": "writing-structured",
-      "prompt": "No tools. Explain batch production in exactly 2 bullet points, each starting with \"- \" and under 15 words. nothing else.",
-      "kind": "writing"
-    },
-    "preset": "olevel-drafter",
-    "score": 1,
-    "ms": 5935,
-    "code": 0,
-    "outHead": "- Produce a set quantity of identical items together before switching\n- Balance "
   },
   {
     "lane": "subq-savant-1.4-free",
@@ -86,8 +34,112 @@
     },
     "preset": "emulator-re-specialist",
     "score": 1,
-    "ms": 65432,
+    "ms": 538,
     "code": 0,
     "outHead": "A `jmp` tailcall reuses the caller's return address already on the stack, so `rs"
+  },
+  {
+    "lane": "subq-savant-1.4-free",
+    "task": {
+      "id": "prog-fizzbuzz",
+      "prompt": "No tools. Write a JavaScript function fizzbuzz(n) returning array 1..n with Fizz/Buzz/FizzBuzz rules. Reply with ONLY the function code, no prose, no markdown fences.",
+      "kind": "programming"
+    },
+    "preset": "bare",
+    "score": 1,
+    "ms": 3874,
+    "code": 0,
+    "outHead": "function fizzbuzz(n) {\n  const result = [];\n  for (let i = 1; i <= n; i++) {\n   "
+  },
+  {
+    "lane": "subq-savant-1.4-free",
+    "task": {
+      "id": "prog-fizzbuzz",
+      "prompt": "No tools. Write a JavaScript function fizzbuzz(n) returning array 1..n with Fizz/Buzz/FizzBuzz rules. Reply with ONLY the function code, no prose, no markdown fences.",
+      "kind": "programming"
+    },
+    "preset": "test-writer",
+    "score": 1,
+    "ms": 6613,
+    "code": 0,
+    "outHead": "function fizzbuzz(n) {\n  const result = [];\n  for (let i = 1; i <= n; i++) {\n   "
+  },
+  {
+    "lane": "subq-savant-1.4-free",
+    "task": {
+      "id": "prog-regex",
+      "prompt": "No tools. Write one JavaScript regex literal that matches an ISO date YYYY-MM-DD with valid month 01-12 and day 01-31. Reply with ONLY the regex.",
+      "kind": "programming"
+    },
+    "preset": "bare",
+    "score": 1,
+    "ms": 3286,
+    "code": 0,
+    "outHead": "/^\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])$/"
+  },
+  {
+    "lane": "subq-savant-1.4-free",
+    "task": {
+      "id": "fidelity-extract",
+      "prompt": "Use ONLY read_file tool. Read first 30 lines of C:/Users/Tahseen Rizzler/Downloads/deob/STATE.md. Reply with EXACTLY the first heading line you see, nothing else.",
+      "kind": "extraction"
+    },
+    "preset": "bare",
+    "score": 0,
+    "ms": 70793,
+    "code": 1,
+    "outHead": ""
+  },
+  {
+    "lane": "subq-savant-1.4-free",
+    "task": {
+      "id": "prog-regex",
+      "prompt": "No tools. Write one JavaScript regex literal that matches an ISO date YYYY-MM-DD with valid month 01-12 and day 01-31. Reply with ONLY the regex.",
+      "kind": "programming"
+    },
+    "preset": "test-writer",
+    "score": 0,
+    "ms": 21168,
+    "code": 1,
+    "outHead": ""
+  },
+  {
+    "lane": "subq-savant-1.4-free",
+    "task": {
+      "id": "fidelity-extract",
+      "prompt": "Use ONLY read_file tool. Read first 30 lines of C:/Users/Tahseen Rizzler/Downloads/deob/STATE.md. Reply with EXACTLY the first heading line you see, nothing else.",
+      "kind": "extraction"
+    },
+    "preset": "recomp-probe",
+    "score": 0,
+    "ms": 70797,
+    "code": 1,
+    "outHead": ""
+  },
+  {
+    "lane": "subq-savant-1.4-free",
+    "task": {
+      "id": "writing-structured",
+      "prompt": "No tools. Explain batch production in exactly 2 bullet points, each starting with \"- \" and under 15 words. nothing else.",
+      "kind": "writing"
+    },
+    "preset": "bare",
+    "score": 0,
+    "ms": 1641,
+    "code": 1,
+    "outHead": ""
+  },
+  {
+    "lane": "subq-savant-1.4-free",
+    "task": {
+      "id": "writing-structured",
+      "prompt": "No tools. Explain batch production in exactly 2 bullet points, each starting with \"- \" and under 15 words. nothing else.",
+      "kind": "writing"
+    },
+    "preset": "olevel-drafter",
+    "score": 0,
+    "ms": 1633,
+    "code": 1,
+    "outHead": ""
   }
 ]

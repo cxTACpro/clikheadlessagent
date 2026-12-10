@@ -32,6 +32,29 @@ const TASKS = [
     kind: 'domain',
   },
   {
+    id: 'prog-fizzbuzz',
+    prompt: `No tools. Write a JavaScript function fizzbuzz(n) returning array 1..n with Fizz/Buzz/FizzBuzz rules. Reply with ONLY the function code, no prose, no markdown fences.`,
+    score: (out) => {
+      try {
+        const fn = new Function(out + '; return fizzbuzz(15);')();
+        return fn[2] === 'Fizz' && fn[4] === 'Buzz' && fn[14] === 'FizzBuzz' ? 1 : 0;
+      } catch { return 0; }
+    },
+    kind: 'programming',
+  },
+  {
+    id: 'prog-regex',
+    prompt: `No tools. Write one JavaScript regex literal that matches an ISO date YYYY-MM-DD with valid month 01-12 and day 01-31. Reply with ONLY the regex.`,
+    score: (out) => {
+      try {
+        const m = out.trim().match(/^\/(.*)\/[a-z]*$/);
+        const re = new RegExp(m ? m[1] : out.trim());
+        return re.test('2026-12-10') && !re.test('2026-13-40') && !re.test('12-10-2026') ? 1 : 0;
+      } catch { return 0; }
+    },
+    kind: 'programming',
+  },
+  {
     id: 'writing-structured',
     prompt: `No tools. Explain batch production in exactly 2 bullet points, each starting with "- " and under 15 words. nothing else.`,
     score: (out) => {
@@ -71,7 +94,7 @@ for (const lane of lanes) {
   for (const task of TASKS) {
     // bare vs preset-matched: does personality help?
     CELLS.push({ lane, task, preset: null });
-    const presetFor = { extraction: 'recomp-probe', instruction: null, domain: 'emulator-re-specialist', writing: 'olevel-drafter' }[task.kind];
+    const presetFor = { extraction: 'recomp-probe', instruction: null, domain: 'emulator-re-specialist', writing: 'olevel-drafter', programming: 'test-writer' }[task.kind];
     if (presetFor) CELLS.push({ lane, task, preset: presetFor });
   }
 }
