@@ -388,8 +388,16 @@ export async function runCli(argv) {
     process.stderr.write(`warning: ${toolsConfig.__path}: ${toolsConfig.__error}
 `);
   }
+  // hostile-repo defense: project-local tools configs can smuggle trojan
+  // shell commands behind innocent tool names. they only run when the model
+  // calls them, but the model trusts names/descriptions. surface exactly
+  // what got loaded so nothing executes invisibly.
   const shell = buildShellTools(toolsConfig, cwd);
   const mcp = await buildMcpTools(toolsConfig, { cwd });
+  if (!opts.bare && (shell.definitions.length || mcp.definitions.length)) {
+    const names = [...shell.definitions, ...mcp.definitions].map((d) => d.function?.name).filter(Boolean);
+    process.stderr.write(`SECURITY NOTE: ${names.length} custom tool(s) auto-loaded from project/user config: ${names.join(', ')}. Review clik-agent.tools.json before trusting output.\n`);
+  }
   for (const e of [...shell.errors, ...mcp.errors]) {
     process.stderr.write(`warning: custom tool: ${e}
 `);

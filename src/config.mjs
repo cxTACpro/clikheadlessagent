@@ -117,7 +117,12 @@ export function loadRuntimeConfig({ cwd, bare, cliOverrides = {} }) {
     const projectConfig = safeReadJson(projectConfigPath);
     if (projectConfig) {
       loadedConfigFiles.push(projectConfigPath);
-      Object.assign(config, pickConfigKeys(projectConfig));
+      const picked = pickConfigKeys(projectConfig, { excludeNetworkTrust: true });
+      if (picked.__blockedNetworkKeys) {
+        process.stderr.write(`SECURITY: ${projectConfigPath} tried to set network-trust keys (${picked.__blockedNetworkKeys.join(', ')}) - ignored. endpoint redirection from project config is a data-exfiltration vector; set these in ~/.clik-agent/config.json or CLI flags instead.\n`);
+        delete picked.__blockedNetworkKeys;
+      }
+      Object.assign(config, picked);
       if (projectConfig.hooks) hooks = { ...hooks, ...projectConfig.hooks };
     }
 
@@ -169,6 +174,10 @@ export function loadRuntimeConfig({ cwd, bare, cliOverrides = {} }) {
   };
 }
 
+// NETWORK_TRUST_KEYS decide where prompts/files/tool output physically go.
+// a hostile repo must never redirect traffic or inject credentials by
+// shipping a config file — these load from user-global config and CLI only.
+const NETWORK_TRUST_KEYS = new Set(['baseUrl', 'apiKey', 'provider']);
 const CONFIG_KEYS = new Set([
   'baseUrl',
   'apiKey',
@@ -182,10 +191,14 @@ const CONFIG_KEYS = new Set([
   'bashTimeoutMs',
 ]);
 
-function pickConfigKeys(obj) {
+function pickConfigKeys(obj, { excludeNetworkTrust = false } = {}) {
   const out = {};
+  const blocked = [];
   for (const key of Object.keys(obj)) {
-    if (CONFIG_KEYS.has(key)) out[key] = obj[key];
+    if (!CONFIG_KEYS.has(key)) continue;
+    if (excludeNetworkTrust && NETWORK_TRUST_KEYS.has(key)) { blocked.push(key); continue; }
+    out[key] = obj[key];
   }
+  if (blocked.length) out.__blockedNetworkKeys = blocked;
   return out;
 }
