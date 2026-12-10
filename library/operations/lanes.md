@@ -28,3 +28,13 @@
   error. spamming image requests through a dead ladder = torching quota.
 - client disconnects destroy in-flight upstream requests (round 35) —
   but see round 39: req "close" != disconnect, use socket-level.
+
+## lane tool-calling capability matrix (2026-12-10 measured, boardd trials)
+  power-auto        tool-use PROVEN — real file reads, cited lines    agentic OK
+  re-deep           tool-use BROKEN — emits tool-call JSON as text    analysis-in-prompt only
+  freepool          tool-use BROKEN — hallucinates shell syntax       pure-generation only
+  subq              untested
+DOCTRINE: boardd tasks needing file reads MUST use power-auto-tier lanes.
+re-deep/freepool valid only when all input is inlined in prompt text.
+lane flakiness: power-auto intermittent empty-output under lane
+degradation — always declare escalate: in task head.

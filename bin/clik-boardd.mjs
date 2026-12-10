@@ -102,19 +102,32 @@ function pump() {
 }
 
 function scan() {
+  // resilience law: scan must NEVER crash the daemon. locked/partial/
+  // malformed task files are skipped and retried next poll — an
+  // unsupervised daemon that dies silently is worse than no daemon.
   for (const root of roots) {
-    const tdir = path.join(root, 'board', 'tasks');
-    if (!fs.existsSync(tdir)) continue;
-    for (const f of fs.readdirSync(tdir).filter(x => x.endsWith('.md')).sort()) {
-      const tp = path.join(tdir, f);
-      if (running.has(tp) || seenDone.has(tp) || queued.some(q => q.taskPath === tp)) continue;
-      const { meta } = parseTask(tp);
-      seenDone.add(tp);
-      queued.push({ taskPath: tp, repoRoot: root, lane: meta.lane || 'power-auto', attempt: 1 });
+    try {
+      const tdir = path.join(root, 'board', 'tasks');
+      if (!fs.existsSync(tdir)) continue;
+      for (const f of fs.readdirSync(tdir).filter(x => x.endsWith('.md')).sort()) {
+        const tp = path.join(tdir, f);
+        if (running.has(tp) || seenDone.has(tp) || queued.some(q => q.taskPath === tp)) continue;
+        try {
+          const { meta } = parseTask(tp);
+          seenDone.add(tp);
+          queued.push({ taskPath: tp, repoRoot: root, lane: meta.lane || 'power-auto', attempt: 1 });
+        } catch (e) {
+          console.log(`[boardd] skip ${f}: ${String(e).slice(0, 80)}`);
+        }
+      }
+    } catch (e) {
+      console.log(`[boardd] scan error ${root}: ${String(e).slice(0, 80)}`);
     }
   }
-  pump();
+  try { pump(); } catch (e) { console.log(`[boardd] pump error: ${String(e).slice(0, 80)}`); }
 }
+process.on('uncaughtException', e => console.log(`[boardd] survived: ${String(e).slice(0, 120)}`));
+process.on('unhandledRejection', e => console.log(`[boardd] survived-rej: ${String(e).slice(0, 120)}`));
 
 console.log(`[boardd] watching ${roots.join(', ')} | maxc=${MAXC} poll=${POLL}ms`);
 scan();
