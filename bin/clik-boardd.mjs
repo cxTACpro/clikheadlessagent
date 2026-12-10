@@ -1,0 +1,121 @@
+#!/usr/bin/env node
+// clik-boardd — frontier workforce daemon.
+// watches board/tasks/*.md in target repos, spawns clik-agent headless
+// workers with declared lane+preset, writes board/done reports, appends
+// STATE.md. measurement stays local: workers propose, machines measure.
+//
+// task file format (markdown, yaml-ish head between --- fences):
+//   ---
+//   lane: re-deep
+//   preset: emulator-re-specialist
+//   escalate: power-auto        # optional retry lane on failure
+//   cwd: C:\path\to\project     # optional worker cwd
+//   ---
+//   prompt body — the actual task text
+//
+// usage: node bin/clik-boardd.mjs [repoRoot ...]   (default cwd)
+// env: BOARDD_MAX_CONCURRENCY (3), BOARDD_POLL_MS (20000)
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const AGENT = path.resolve(here, 'clik-agent.mjs');
+const roots = process.argv.slice(2).length ? process.argv.slice(2) : [process.cwd()];
+const MAXC = +(process.env.BOARDD_MAX_CONCURRENCY || 3);
+const POLL = +(process.env.BOARDD_POLL_MS || 20000);
+
+const running = new Map(); // taskPath -> { pid, started, lane }
+const queued = [];
+const seenDone = new Set();
+
+function parseTask(file) {
+  const raw = fs.readFileSync(file, 'utf8');
+  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  const meta = {};
+  let prompt = raw;
+  if (m) {
+    for (const line of m[1].split(/\r?\n/)) {
+      const kv = line.match(/^(\w[\w-]*)\s*:\s*(.+)$/);
+      if (kv) meta[kv[1].toLowerCase()] = kv[2].trim();
+    }
+    prompt = m[2].trim();
+  }
+  return { meta, prompt };
+}
+
+function appendState(repoRoot, line) {
+  const sp = path.join(repoRoot, 'STATE.md');
+  try {
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    fs.appendFileSync(sp, `\n- ${stamp} boardd: ${line}`);
+  } catch { /* state append best-effort */ }
+}
+
+function spawnWorker(taskPath, repoRoot, lane, attempt) {
+  const { meta, prompt } = parseTask(taskPath);
+  const useLane = attempt === 2 && meta.escalate ? meta.escalate : lane;
+  const name = path.basename(taskPath, '.md');
+  const doneDir = path.join(repoRoot, 'board', 'done');
+  fs.mkdirSync(doneDir, { recursive: true });
+  const reportPath = path.join(doneDir, `${name}.report.md`);
+  const cwd = meta.cwd || repoRoot;
+  const args = [AGENT, '-p', prompt, '--output-format', 'text', '--max-turns', meta['max-turns'] || '40'];
+  if (useLane) args.push('--model', useLane);
+  if (meta.preset) {
+    const presetPath = path.resolve(here, '..', 'presets', `${meta.preset}.md`);
+    if (fs.existsSync(presetPath)) {
+      const ps = fs.readFileSync(presetPath, 'utf8');
+      args[2] = ps + '\n\n---\nTASK:\n' + prompt;
+    }
+  }
+  console.log(`[boardd] spawn ${name} lane=${useLane} attempt=${attempt}`);
+  const child = spawn(process.execPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '', err = '';
+  child.stdout.on('data', d => { out += d; });
+  child.stderr.on('data', d => { err += d; });
+  running.set(taskPath, { pid: child.pid, started: Date.now(), lane: useLane });
+  child.on('close', code => {
+    running.delete(taskPath);
+    const ok = code === 0 && out.trim().length > 0;
+    const head = `# ${name} — lane=${useLane} attempt=${attempt} exit=${code} ${ok ? 'OK' : 'FAIL'}\n`;
+    if (!ok && attempt === 1 && meta.escalate) {
+      console.log(`[boardd] ${name} failed — escalating to ${meta.escalate}`);
+      queued.push({ taskPath, repoRoot, lane: meta.escalate, attempt: 2 });
+      return;
+    }
+    fs.writeFileSync(reportPath, head + out + (err ? `\n\n--- stderr tail ---\n` + err.slice(-2000) : ''));
+    try { fs.renameSync(taskPath, path.join(doneDir, path.basename(taskPath))); } catch {}
+    appendState(repoRoot, `${name} ${ok ? 'done' : 'FAILED'} lane=${useLane} exit=${code} report=board/done/${name}.report.md`);
+    console.log(`[boardd] ${name} ${ok ? 'done' : 'FAILED'} exit=${code}`);
+    pump();
+  });
+}
+
+function pump() {
+  while (running.size < MAXC && queued.length) {
+    const t = queued.shift();
+    spawnWorker(t.taskPath, t.repoRoot, t.lane, t.attempt);
+  }
+}
+
+function scan() {
+  for (const root of roots) {
+    const tdir = path.join(root, 'board', 'tasks');
+    if (!fs.existsSync(tdir)) continue;
+    for (const f of fs.readdirSync(tdir).filter(x => x.endsWith('.md')).sort()) {
+      const tp = path.join(tdir, f);
+      if (running.has(tp) || seenDone.has(tp) || queued.some(q => q.taskPath === tp)) continue;
+      const { meta } = parseTask(tp);
+      seenDone.add(tp);
+      queued.push({ taskPath: tp, repoRoot: root, lane: meta.lane || 'power-auto', attempt: 1 });
+    }
+  }
+  pump();
+}
+
+console.log(`[boardd] watching ${roots.join(', ')} | maxc=${MAXC} poll=${POLL}ms`);
+scan();
+setInterval(scan, POLL);
