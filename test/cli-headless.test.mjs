@@ -331,3 +331,53 @@ test('init event includes bare, tools, resumed', async () => {
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
+
+test('--system-prompt composes with stable mode and overrides without stable', async () => {
+  const dir = tmp();
+  const mock = await createMockServer([textTurn('ok'), textTurn('ok2')]);
+  try {
+    const stableRun = await runCli(
+      ['-p', '--output-format', 'json', '--bare', '--stable', '--system-prompt', 'ROLE_SENTINEL', '--base-url', mock.url, 'q'],
+      { cwd: dir }
+    );
+    assert.equal(stableRun.code, 0);
+    const stableSys = mock.requests[0].body.messages[0].content;
+    assert.match(stableSys, /STABLE HEADLESS mode/);
+    assert.match(stableSys, /ROLE_SENTINEL/);
+
+    const plainRun = await runCli(
+      ['-p', '--output-format', 'json', '--bare', '--system-prompt', 'ROLE_SENTINEL', '--base-url', mock.url, 'q'],
+      { cwd: dir }
+    );
+    assert.equal(plainRun.code, 0);
+    const plainSys = mock.requests[1].body.messages[0].content;
+    assert.equal(plainSys, 'ROLE_SENTINEL');
+  } finally {
+    await mock.close();
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
+  }
+});
+
+test('stable prefetch primes explicitly named small files and avoids exploration turns', async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'audit.txt'), 'alpha\nTODO here\n');
+  const mock = await createMockServer([textTurn('prefetched answer')]);
+  try {
+    const { code, stdout, stderr } = await runCli(
+      ['-p', '--output-format', 'json', '--bare', '--stable', '--permission-mode', 'plan', '--base-url', mock.url, 'Audit audit.txt only'],
+      { cwd: dir }
+    );
+    assert.equal(code, 0, stderr);
+    assert.equal(mock.requests.length, 1, 'prefetch should let a narrow audit finish in one model turn');
+    const user = mock.requests[0].body.messages.find((m) => m.role === 'user');
+    assert.match(user.content, /Stable deterministic prefetch evidence/);
+    assert.match(user.content, /2 \| TODO here/);
+    assert.match(user.content, /Do not re-read or glob/);
+    const obj = JSON.parse(stdout.trim());
+    assert.equal(obj.result, 'prefetched answer');
+    assert.equal(obj.turns, 1);
+  } finally {
+    await mock.close();
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
+  }
+});

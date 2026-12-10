@@ -176,6 +176,7 @@ const CONFIG_KEYS = new Set([
   'provider',
   'maxTurns',
   'maxBudgetUsd',
+  'maxTimeS',
   'contextWindow',
   'loopThreshold',
   'bashTimeoutMs',

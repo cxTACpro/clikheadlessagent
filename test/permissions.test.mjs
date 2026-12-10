@@ -227,6 +227,9 @@ test('E2E: plan mode blocks write_file, file not created, exits 0', async () => 
       { cwd: dir }
     );
     assert.equal(code, 0);
+    const advertised = mock.requests[0].body.tools.map((t) => t.function.name);
+    assert.ok(!advertised.includes('write_file'), 'plan mode must not advertise write_file');
+    assert.ok(!advertised.includes('edit_file'), 'plan mode must not advertise edit_file');
     assert.ok(!existsSync(join(dir, 'evil.txt')), 'file must not be created');
     const events = stdout.trim().split('\n').map((l) => JSON.parse(l));
     const denied = events.find(

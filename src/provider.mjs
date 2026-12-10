@@ -71,7 +71,8 @@ async function parseSSEStream(body, { onDelta, onThought }) {
     }
   }
 
-  while (true) {
+  let stopReading = false;
+  while (!stopReading) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
@@ -84,14 +85,26 @@ async function parseSSEStream(body, { onDelta, onThought }) {
       const payload = trimmed.slice(5).trim();
       if (payload === '[DONE]') {
         finishReason = finishReason ?? 'stop';
-        continue;
+        stopReading = true;
+        break;
       }
       try {
         handleData(JSON.parse(payload));
       } catch {
         /* skip malformed chunk */
       }
+      // Some OpenAI-compatible proxies keep the SSE socket open after the
+      // terminal chunks. finish_reason + usage is a complete response; waiting
+      // for EOF in that state turns otherwise-successful two-turn audits into
+      // time_budget failures.
+      if (finishReason && usage) {
+        stopReading = true;
+        break;
+      }
     }
+  }
+  if (stopReading) {
+    try { await reader.cancel(); } catch { /* best effort */ }
   }
   const tail = buffer.trim();
   if (tail.startsWith('data:')) {
@@ -177,6 +190,7 @@ async function anthropicStream(response, { onDelta, onThought }) {
   let usage = null;
   let finishReason = null;
   let currentIndex = -1;
+  let sawMessageStop = false;
 
   function handleLine(trimmed) {
     if (!trimmed.startsWith('data:')) return;
@@ -226,11 +240,14 @@ async function anthropicStream(response, { onDelta, onThought }) {
           completion_tokens: 0,
           total_tokens: json.message.usage.input_tokens ?? 0,
         };
+      } else if (json.type === 'message_stop') {
+        sawMessageStop = true;
       }
     }
   }
 
-  while (true) {
+  let stopReading = false;
+  while (!stopReading) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
@@ -239,9 +256,16 @@ async function anthropicStream(response, { onDelta, onThought }) {
       const line = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 1);
       handleLine(line.trim());
+      if (sawMessageStop || (finishReason && usage)) {
+        stopReading = true;
+        break;
+      }
     }
   }
-  if (buffer.trim()) handleLine(buffer.trim());
+  if (stopReading) {
+    try { await reader.cancel(); } catch { /* best effort */ }
+  }
+  if (buffer.trim() && !stopReading) handleLine(buffer.trim());
 
   const toolCalls = [...blocks.entries()]
     .sort(([a], [b]) => a - b)
@@ -327,7 +351,10 @@ export function createProviderClient({ provider = 'openai', baseUrl, apiKey, mod
         }
         return result;
       } catch (err) {
-        if (err?.name === 'AbortError') throw err;
+        // Abort/timeout signals are terminal control-flow, not transient
+        // provider failures. Retrying them would burn the very wall-clock
+        // budget the signal was created to enforce.
+        if (err?.name === 'AbortError' || err?.name === 'TimeoutError' || signal?.aborted) throw err;
         lastError = err;
         if (attempt < retries) {
           await sleep(2 ** attempt * 500);

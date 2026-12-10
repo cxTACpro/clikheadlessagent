@@ -138,6 +138,8 @@ function runOne(task) {
         r.ok = parsed.exit_code === 0 && !empty;
         r.exit_reason = parsed.exit_reason;
         r.result = typeof parsed.result === 'string' ? parsed.result.slice(0, 6000) : null;
+        r.partial = parsed.partial === true;
+        r.stabilization = parsed.stabilization;
         r.turns = parsed.turns;
         r.tokens = parsed.token_usage?.total_tokens;
         r.child_session = parsed.session_id;

@@ -16,6 +16,7 @@ import { createProviderClient } from './provider.mjs';
 import { createSessionStore } from './session.mjs';
 import { runAgentLoop, EXIT_CODES } from './loop.mjs';
 import { compactContext } from './compaction.mjs';
+import { buildStablePrefetch } from './stable-prefetch.mjs';
 
 const HELP = `clik-agent — headless CLI coding agent
 
@@ -34,8 +35,12 @@ Options:
   --permission-mode <mode>     suggest | auto-edit | full-auto | bypassPermissions | plan
   --allowedTools <rules>       Repeatable/comma-separated allow rules, e.g. "Bash(git diff:*)"
   --disallowedTools <rules>    Repeatable/comma-separated deny rules
-  --max-turns <n>              Max agent turns (default: \${DEFAULTS.maxTurns})
+  --max-turns <n>              Max agent turns (default: ${DEFAULTS.maxTurns}; stable mode caps default at 8)
   --time-budget-s <n>          Wall-clock time budget in seconds (exit 6)
+  --stable, --system, --shstem Headless stability mode: terse evidence protocol, duplicate-call
+                               suppression, forced partial report before budgets, no nested agents
+  --system-prompt <text>       Specialist system prompt (additive with --stable, override otherwise)
+  --system-prompt-file <path>  Read specialist system prompt from file
   --max-budget-usd <n>         Max spend in USD
   --context-window <n>         Context window tokens (default: ${DEFAULTS.contextWindow})
   --loop-threshold <n>         Repeated-call loop threshold (default: ${DEFAULTS.loopThreshold})
@@ -77,6 +82,7 @@ function parseArgs(argv) {
     cwd: undefined,
     sessionDir: undefined,
     bare: false,
+    stable: false,
     verbose: false,
     noSession: false,
     help: false,
@@ -114,6 +120,7 @@ function parseArgs(argv) {
     else if (arg === '-c' || arg === '--continue') opts.continueSession = true;
     else if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--bare') opts.bare = true;
+    else if (arg === '--stable' || arg === '--system' || arg === '--shstem') opts.stable = true;
     else if (arg === '--verbose') opts.verbose = true;
     else if (arg === '--no-session' || arg === '--no-session-persistence') opts.noSession = true;
     else if (arg === '--cwd' || arg.startsWith('--cwd=')) opts.cwd = takeValue(arg).value;
@@ -189,7 +196,24 @@ function readStdin() {
 }
 
 function buildSystemPrompt(config, opts, runtime) {
-  let prompt = `You are clik-agent, a fully autonomous headless coding agent. You complete tasks end-to-end without human input — there is no user available to answer questions mid-run. Make reasonable decisions and proceed.
+  let prompt;
+  if (opts.stable) {
+    prompt = `You are clik-agent in STABLE HEADLESS mode. There is no interactive user. Produce a useful evidence-backed answer inside the turn and time budget.
+
+## Stable evidence protocol
+1. Serve the exact narrow request. If the user names a file, read that file directly. Do not scan the repository first.
+2. Use the fewest practical tool calls. At most one glob/grep to locate an unknown target, then read exact files/line ranges.
+3. NEVER repeat the same tool call with identical arguments. If output is truncated, empty, or missing, narrow the path/pattern/line range instead of retrying.
+4. Do not use web_search/web_fetch for local file audits. Do not spawn agents. Custom/MCP tools are not advertised in stable mode.
+5. In plan/read-only mode do not write or edit files and do not run mutating shell commands.
+6. If Stable deterministic prefetch evidence is present and sufficient, answer immediately with no tool call. Do not re-read or glob for prefetched files unless the evidence says it is truncated/clipped.
+7. Stop gathering as soon as the evidence answers the prompt. More exploration is not better.
+
+## Required final report
+Answer tersely with bullets. Cite concrete evidence as file:line or quoted tool output. Use sections Evidence / Findings / Gaps when useful. If evidence is incomplete, label the report PARTIAL rather than continuing to explore.
+If told to FINALIZE, make no tool calls: synthesize only evidence already present in the transcript.`;
+  } else {
+    prompt = `You are clik-agent, a fully autonomous headless coding agent. You complete tasks end-to-end without human input — there is no user available to answer questions mid-run. Make reasonable decisions and proceed.
 
 ## Tools
 - read_file / write_file / edit_file — inspect and modify code. Prefer edit_file for targeted changes, write_file for new files.
@@ -208,6 +232,7 @@ function buildSystemPrompt(config, opts, runtime) {
 
 ## Completion
 When the task is verifiably complete, respond with a concise summary (what changed, what you verified, anything notably left) and make no further tool calls.`;
+  }
 
   if (opts.permissionMode === 'plan') {
     prompt +=
@@ -256,6 +281,9 @@ export async function runCli(argv) {
       bashTimeoutMs: opts.bashTimeoutMs,
     },
   });
+  if (opts.stable && opts.maxTurns == null && (runtime.maxTurns == null || runtime.maxTurns > 8)) {
+    runtime.maxTurns = 8;
+  }
   const permissionMode = opts.permissionMode ?? 'suggest';
 
   const customPricing =
@@ -299,14 +327,24 @@ export async function runCli(argv) {
   }
 
   let systemPrompt = buildSystemPrompt(runtime, opts, runtime);
+  let specialistPrompt = opts.systemPrompt ?? null;
   if (opts.systemPromptFile) {
-    try { systemPrompt = readFileSync(opts.systemPromptFile, 'utf8'); } catch (e) {
-      process.stderr.write(`error: cannot read --system-prompt-file: ${e.message}
-`);
-      process.exit(2);
+    try {
+      specialistPrompt = readFileSync(opts.systemPromptFile, 'utf8');
+    } catch (e) {
+      process.stderr.write(`error: cannot read --system-prompt-file: ${e.message}\n`);
+      return EXIT_CODES.USAGE;
     }
   }
-  if (opts.systemPrompt) systemPrompt = opts.systemPrompt;
+  if (specialistPrompt) {
+    // Specialist prompts are additive in stable mode: replacing the stability
+    // protocol would re-enable exactly the looping/over-exploration behavior the
+    // mode exists to suppress. Outside stable mode preserve the documented
+    // full-override behavior.
+    systemPrompt = opts.stable
+      ? `${systemPrompt}\n\n## Specialist role instructions\n${specialistPrompt}`
+      : specialistPrompt;
+  }
 
   let session;
   if (opts.resume) {
@@ -357,10 +395,22 @@ export async function runCli(argv) {
 `);
   }
   const spawner = createSpawnTools({ cwd, permissionMode });
-  const extraTools = {
+  let extraTools = {
     definitions: [...power.definitions, ...spawner.definitions, ...shell.definitions, ...mcp.definitions],
     handlers: { ...power.handlers, ...spawner.handlers, ...shell.handlers, ...mcp.handlers },
   };
+  if (opts.stable) {
+    // Stability mode is local-evidence-first. Nested agents and server-defined
+    // tools are the main sources of recursion, huge schemas, and model confusion.
+    // Keep keyless read-only web tools for explicit external-research prompts.
+    const keep = new Set(['web_search', 'web_fetch']);
+    extraTools = {
+      definitions: extraTools.definitions.filter((d) => keep.has(d.function?.name)),
+      handlers: Object.fromEntries(
+        Object.entries(extraTools.handlers).filter(([name]) => keep.has(name))
+      ),
+    };
+  }
   const killMcp = () => { for (const c of mcp.clients) { try { c.kill(); } catch {} } };
   process.once('exit', killMcp);
 
@@ -371,8 +421,20 @@ export async function runCli(argv) {
     onCheckpoint: (cp) => sessionStore.recordCheckpoint(session, cp),
     extraTools,
   });
+  if (permissionMode === 'plan') {
+    // Plan/read-only audits should not even advertise mutating tools. Besides
+    // saving schema tokens, this prevents weak models from entering write -> deny
+    // -> retry loops that never had any chance of succeeding.
+    toolExecutor.tools = toolExecutor.tools.filter(
+      (t) => !['write_file', 'edit_file'].includes(t.function?.name)
+    );
+  }
 
   if (headless) {
+    if (opts.stable && prompt) {
+      const prefetch = await buildStablePrefetch(prompt, toolExecutor);
+      if (prefetch) prompt = `${prompt}\n\n${prefetch}`;
+    }
     const permissions = createPermissionChecker({
       mode: permissionMode,
       allowedTools: opts.allowedTools,
@@ -408,6 +470,7 @@ export async function runCli(argv) {
           model: runtime.model,
           customPricing,
           emitInit: true,
+          stable: opts.stable,
           signal: controller.signal,
         },
       });
@@ -560,6 +623,7 @@ async function runRepl({
             model: runtime.model,
             customPricing,
             emitInit: false,
+            stable: opts.stable,
           },
         });
         continue;
@@ -578,11 +642,13 @@ async function runRepl({
       options: {
         maxTurns: runtime.maxTurns,
         maxBudgetUsd: runtime.maxBudgetUsd,
+        maxTimeS: runtime.maxTimeS,
         contextWindow: runtime.contextWindow,
         loopThreshold: runtime.loopThreshold,
         model: runtime.model,
         customPricing,
         emitInit: false,
+        stable: opts.stable,
       },
     });
   }

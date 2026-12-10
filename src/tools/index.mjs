@@ -174,5 +174,9 @@ export function createToolExecutor({
     }
   }
 
-  return { execute, tools: definitions };
+  return {
+    execute,
+    tools: definitions,
+    hasTool: (name) => !!(handlers[normalizeToolName(name)] || handlers[name]),
+  };
 }

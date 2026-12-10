@@ -367,3 +367,89 @@ test('resume after loop_detected sends valid history (no dangling tool_calls)', 
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
   }
 });
+
+test('stable mode: duplicate loop is cached/suppressed and finalizes with non-empty partial', async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'f.txt'), 'evidence-line');
+  const mock = await createMockServer([
+    toolTurn('read_file', { path: 'f.txt' }, { id: 'dup0' }),
+    toolTurn('read_file', { path: 'f.txt' }, { id: 'dup1' }),
+    textTurn('PARTIAL: f.txt contains evidence-line'),
+  ]);
+  try {
+    const { code, stdout, stderr } = await runCli(
+      ['-p', '--output-format', 'json', '--bare', '--stable', '--base-url', mock.url, '--loop-threshold', '2', '--max-turns', '5', 'audit f.txt'],
+      { cwd: dir }
+    );
+    assert.equal(code, 0, stderr);
+    const obj = JSON.parse(stdout.trim());
+    assert.equal(obj.exit_reason, 'completed');
+    assert.equal(obj.recovered, true);
+    assert.equal(obj.partial, true);
+    assert.match(obj.result, /evidence-line/);
+    assert.equal(obj.stabilization.reason, 'loop_detected');
+    // Finalization is a no-tools turn: the provider request omits tool schemas entirely.
+    assert.equal(mock.requests.length, 3);
+    assert.equal(mock.requests[2].body.tools, undefined);
+    const firstTools = mock.requests[0].body.tools.map((t) => t.function.name);
+    assert.ok(!firstTools.includes('spawn_agents'), 'stable mode hides nested spawning');
+    assert.ok(firstTools.includes('read_file'));
+  } finally {
+    await mock.close();
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
+  }
+});
+
+test('stable mode reserves final max-turn for synthesis instead of empty max_turns result', async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'a.txt'), 'alpha evidence');
+  const mock = await createMockServer([
+    toolTurn('read_file', { path: 'a.txt' }, { id: 'c1' }),
+    textTurn('PARTIAL synthesis: alpha evidence'),
+  ]);
+  try {
+    const { code, stdout, stderr } = await runCli(
+      ['-p', '--output-format', 'json', '--bare', '--shstem', '--base-url', mock.url, '--max-turns', '2', 'audit a.txt'],
+      { cwd: dir }
+    );
+    assert.equal(code, 0, stderr);
+    const obj = JSON.parse(stdout.trim());
+    assert.equal(obj.exit_reason, 'completed');
+    assert.equal(obj.recovered, true);
+    assert.equal(obj.turns, 2);
+    assert.equal(obj.partial, true);
+    assert.match(obj.result, /alpha evidence/);
+    assert.equal(mock.requests.length, 2);
+    assert.equal(mock.requests[1].body.tools, undefined);
+  } finally {
+    await mock.close();
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
+  }
+});
+
+test('stable mode hard-caps provider calls at time budget and returns transcript digest', async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'slow.txt'), 'slow-file-evidence');
+  const mock = await createMockServer([
+    toolTurn('read_file', { path: 'slow.txt' }, { id: 'c1' }),
+    { ...textTurn('too late'), delayMs: 1600 },
+  ]);
+  try {
+    const started = Date.now();
+    const { code, stdout, stderr } = await runCli(
+      ['-p', '--output-format', 'json', '--bare', '--stable', '--base-url', mock.url, '--time-budget-s', '1', '--max-turns', '5', 'audit slow.txt'],
+      { cwd: dir }
+    );
+    const elapsed = Date.now() - started;
+    assert.equal(code, 6, stderr);
+    assert.ok(elapsed < 5000, `took too long: ${elapsed}ms`);
+    const obj = JSON.parse(stdout.trim());
+    assert.equal(obj.exit_reason, 'time_budget');
+    assert.equal(obj.partial, true);
+    assert.match(obj.result, /PARTIAL evidence report/);
+    assert.match(obj.result, /slow-file-evidence/);
+  } finally {
+    await mock.close();
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
+  }
+});

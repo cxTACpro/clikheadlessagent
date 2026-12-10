@@ -27,6 +27,156 @@ function callSignature(name, args) {
   return `${normalizeToolName(name)}:${canonicalJson(args)}`;
 }
 
+function combineSignals(signals) {
+  const valid = signals.filter(Boolean);
+  if (valid.length === 0) return undefined;
+  if (valid.length === 1) return valid[0];
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any(valid);
+  const controller = new AbortController();
+  for (const sig of valid) {
+    if (sig.aborted) {
+      controller.abort();
+      break;
+    }
+    sig.addEventListener('abort', () => controller.abort(), { once: true });
+  }
+  return controller.signal;
+}
+
+function clipText(value, max = 240) {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+}
+
+function summarizeEvidencePayload(payload) {
+  if (typeof payload === 'string') return clipText(payload, 260);
+  if (!payload || typeof payload !== 'object') return clipText(payload, 160);
+
+  const parts = [];
+  if (payload.path) parts.push(String(payload.path));
+  if (payload.pattern) parts.push(`pattern=${JSON.stringify(String(payload.pattern))}`);
+  if (payload.total_lines != null) parts.push(`${payload.total_lines} lines`);
+  if (payload.matches != null) parts.push(`${payload.matches} matches`);
+  if (payload.files_searched != null) parts.push(`${payload.files_searched} files searched`);
+  if (payload.count != null) parts.push(`${payload.count} matches`);
+  if (payload.exit_code != null) parts.push(`exit=${payload.exit_code}`);
+
+  let excerpt = '';
+  for (const key of ['output', 'text', 'stdout', 'listing', 'error', 'stderr']) {
+    if (typeof payload[key] === 'string' && payload[key].trim()) {
+      excerpt = payload[key];
+      break;
+    }
+  }
+  const prefix = parts.length ? parts.join(', ') : 'tool output';
+  return excerpt ? `${prefix} — ${clipText(excerpt, 260)}` : clipText(prefix, 260);
+}
+
+function buildEvidenceFallback(session, reason, detail = '', draft = '') {
+  const label = {
+    time_budget: 'time budget',
+    max_turns: 'max-turns budget',
+    loop_detected: 'duplicate-call loop guard',
+    error: 'provider/tool error',
+  }[reason] ?? reason;
+
+  const callMeta = new Map();
+  for (const m of session.messages ?? []) {
+    if (m.role !== 'assistant' || !Array.isArray(m.tool_calls)) continue;
+    for (const tc of m.tool_calls) {
+      callMeta.set(tc.id, {
+        name: normalizeToolName(tc.function?.name),
+        args: tc.function?.arguments ?? '',
+      });
+    }
+  }
+
+  const evidence = [];
+  for (const m of session.messages ?? []) {
+    if (m.role !== 'user' || typeof m.content !== 'string') continue;
+    const marker = '## Stable deterministic prefetch evidence';
+    const idx = m.content.indexOf(marker);
+    if (idx !== -1) {
+      evidence.push(`- stable_prefetch: ${clipText(m.content.slice(idx + marker.length), 1000)}`);
+    }
+  }
+  for (const m of session.messages ?? []) {
+    if (m.role !== 'tool') continue;
+    const meta = callMeta.get(m.tool_call_id) ?? {};
+    let payload = m.content;
+    try {
+      payload = JSON.parse(m.content);
+    } catch {
+      /* keep as text */
+    }
+    const argText = clipText(meta.args ?? '', 90);
+    evidence.push(
+      `- ${meta.name ?? 'tool'}${argText ? ` ${argText}` : ''}: ${summarizeEvidencePayload(payload)}`
+    );
+  }
+
+  const lines = [
+    `PARTIAL evidence report — final synthesis was interrupted by ${label}.`,
+  ];
+  if (detail) lines.push(`Stop condition: ${detail}`);
+  if (draft && String(draft).trim()) {
+    lines.push('', '## Draft already in progress', clipText(draft, 1200));
+  }
+  lines.push('', '## Evidence actually gathered');
+  if (evidence.length) {
+    lines.push(...evidence.slice(-8));
+  } else {
+    lines.push('- No tool evidence was gathered before the stop condition.');
+  }
+  lines.push(
+    '',
+    '## Gaps',
+    'The model did not produce a normal final synthesis. This is a deterministic transcript digest, not a complete audit; use it as partial evidence and re-run with a narrower target or larger budget if needed.'
+  );
+  return lines.join('\n');
+}
+
+function withStableCacheNote(payload) {
+  const note = 'stable loop guard: repeated identical call; reused the earlier result instead of executing again';
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    return { ...payload, stable_note: note };
+  }
+  return { ok: true, output: payload, stable_note: note };
+}
+
+function stableTerminalFor(reason, detail = '') {
+  if (reason === 'time_budget') {
+    return {
+      exitReason: 'time_budget',
+      exitCode: EXIT_CODES.TIME_BUDGET,
+      error: detail || 'Time budget reached; partial report synthesized',
+    };
+  }
+  if (reason === 'loop_detected') {
+    return {
+      exitReason: 'loop_detected',
+      exitCode: EXIT_CODES.LOOP_DETECTED,
+      error: detail || 'Duplicate tool-call loop detected; partial report synthesized',
+    };
+  }
+  return {
+    exitReason: 'max_turns',
+    exitCode: EXIT_CODES.MAX_TURNS,
+    error: detail || 'Max turns reached; partial report synthesized',
+  };
+}
+
+function finalizationInstruction(reason, detail = '') {
+  return `STABLE MODE FINALIZATION (${reason}${detail ? `: ${detail}` : ''})
+
+Stop using tools now. Produce the best concise report possible using only evidence already present in this transcript. Requirements:
+- no further tool calls
+- terse bullets, concrete file:line/evidence citations where available
+- label the report PARTIAL if any requested item is unsupported by evidence
+- include a short Gaps section rather than speculating`;
+}
+
 export async function runAgentLoop({
   session,
   prompt,
@@ -47,6 +197,7 @@ export async function runAgentLoop({
     model,
     customPricing,
     emitInit = true,
+    stable = false,
   } = options;
 
   if (prompt != null && prompt !== '') {
@@ -60,6 +211,7 @@ export async function runAgentLoop({
       permission_mode: session.permission_mode,
       cwd: session.cwd,
       bare: !!session.bare,
+      stable,
       tools: toolExecutor.tools.map((t) => t.function.name),
       resumed: session.turns > 0,
     });
@@ -78,6 +230,7 @@ export async function runAgentLoop({
       model: model ?? provider.model,
       permission_mode: session.permission_mode,
       compactions: session.compactions,
+      stable,
       ...extra,
     };
     emitter.finalResult(payload);
@@ -87,16 +240,66 @@ export async function runAgentLoop({
   let consecutiveSig = null;
   let consecutiveCount = 0;
   const windowSigs = [];
+  const signatureCounts = new Map();
+  const toolOutputCache = new Map();
   let turnsThisRun = 0;
+  let finalizeRequested = false;
+  let finalizeReason = null;
+  let finalizeDetail = '';
 
   const runT0 = Date.now();
+  const hardDeadlineAt = maxTimeS != null ? runT0 + maxTimeS * 1000 : null;
+  const budgetMs = maxTimeS != null ? Math.max(0, maxTimeS * 1000) : 0;
+  // Stable mode reserves the tail of a time budget for a no-tools synthesis
+  // turn. The hard deadline below still applies to the provider call itself.
+  const finalizeReserveMs = stable && budgetMs
+    ? Math.min(8000, Math.max(500, budgetMs * 0.2))
+    : 0;
+  const softDeadlineAt = hardDeadlineAt != null ? hardDeadlineAt - finalizeReserveMs : null;
+  // A no-tools finalization call gets a smaller timeout than the hard budget.
+  // If the model/provider hangs, we still have time to emit the deterministic
+  // evidence digest *before* the caller-visible wall-clock deadline.
+  const finalizeCallCapMs = stable && budgetMs
+    ? Math.min(7000, Math.max(1500, budgetMs * 0.12))
+    : null;
+  let lastProviderCallCapMs = null;
+
+  const timeboxedSignal = () => {
+    if (hardDeadlineAt == null) return signal;
+    const remaining = Math.max(1, Math.floor(hardDeadlineAt - Date.now()));
+    let timeoutMs = remaining;
+    if (finalizeRequested && finalizeCallCapMs != null) {
+      timeoutMs = Math.min(timeoutMs, Math.floor(finalizeCallCapMs));
+    }
+    lastProviderCallCapMs = timeoutMs;
+    return combineSignals([signal, AbortSignal.timeout(timeoutMs)]);
+  };
+
+  const requestFinalization = (reason, detail = '') => {
+    if (!stable || finalizeRequested) return false;
+    finalizeRequested = true;
+    finalizeReason = reason;
+    finalizeDetail = detail;
+    session.messages.push({ role: 'user', content: finalizationInstruction(reason, detail) });
+    save();
+    return true;
+  };
+
+  const fallbackFor = (reason, detail = '', draft = '') =>
+    buildEvidenceFallback(session, reason, detail, draft);
 
   while (true) {
-    if (maxTimeS != null && Date.now() - runT0 > maxTimeS * 1000) {
+    if (hardDeadlineAt != null && Date.now() >= hardDeadlineAt) {
       save();
-      return finish('time_budget', EXIT_CODES.TIME_BUDGET, lastAssistantText(session), {
-        error: `Time budget (${maxTimeS}s) exceeded`,
-      });
+      const detail = `Time budget (${maxTimeS}s) exceeded`;
+      return finish(
+        'time_budget',
+        EXIT_CODES.TIME_BUDGET,
+        stable ? fallbackFor('time_budget', detail) : lastAssistantText(session),
+        stable
+          ? { error: detail, partial: true, stabilization: { reason: 'time_budget', detail } }
+          : { error: detail }
+      );
     }
     if (signal?.aborted) {
       save();
@@ -104,15 +307,31 @@ export async function runAgentLoop({
     }
     if (turnsThisRun >= maxTurns) {
       save();
-      return finish('max_turns', EXIT_CODES.MAX_TURNS, lastAssistantText(session), {
-        error: `Max turns (${maxTurns}) reached`,
-      });
+      const detail = `Max turns (${maxTurns}) reached`;
+      return finish(
+        'max_turns',
+        EXIT_CODES.MAX_TURNS,
+        stable ? fallbackFor('max_turns', detail) : lastAssistantText(session),
+        stable
+          ? { error: detail, partial: true, stabilization: { reason: 'max_turns', detail } }
+          : { error: detail }
+      );
     }
     if (maxBudgetUsd != null && session.cost_usd >= maxBudgetUsd) {
       save();
       return finish('max_budget', EXIT_CODES.MAX_BUDGET, lastAssistantText(session), {
         error: `Budget exceeded: $${session.cost_usd.toFixed(6)} >= $${maxBudgetUsd}`,
       });
+    }
+
+    // Reserve the last stable turn for synthesis. This is the crucial difference
+    // between a useful bounded audit and a bare nonzero exit with no payload.
+    if (stable && !finalizeRequested) {
+      if (softDeadlineAt != null && Date.now() >= softDeadlineAt) {
+        requestFinalization('time_budget', `approaching hard time budget (${maxTimeS}s)`);
+      } else if (maxTurns > 1 && turnsThisRun >= maxTurns - 1) {
+        requestFinalization('max_turns', `reserving final turn of max-turns budget (${maxTurns})`);
+      }
     }
 
     const estimatedTokens = estimateMessagesTokens(session.messages);
@@ -134,19 +353,52 @@ export async function runAgentLoop({
     }
 
     let response;
+    let streamedDraft = '';
+    const providerCallStartedAt = Date.now();
+    const providerCallSignal = timeboxedSignal();
     try {
       response = await provider.streamChat({
         messages: session.messages,
-        tools: toolExecutor.tools,
-        signal,
-        onDelta: (delta) =>
-          emitter.assistantDelta({ turn: session.turns + 1, delta }),
+        tools: finalizeRequested ? [] : toolExecutor.tools,
+        signal: providerCallSignal,
+        onDelta: (delta) => {
+          streamedDraft += delta;
+          emitter.assistantDelta({ turn: session.turns + 1, delta });
+        },
         onThought: (chunk) =>
           emitter.thought({ turn: session.turns + 1, content: chunk }),
       });
     } catch (err) {
       save();
-      return finish('error', EXIT_CODES.ERROR, null, {
+      if (signal?.aborted) {
+        return finish('interrupted', EXIT_CODES.INTERRUPTED, streamedDraft || null, {
+          error: 'Interrupted',
+        });
+      }
+      const hitTimeBudget = hardDeadlineAt != null && Date.now() >= hardDeadlineAt - 25;
+      const hitFinalizationCap =
+        stable &&
+        finalizeRequested &&
+        hardDeadlineAt != null &&
+        lastProviderCallCapMs != null &&
+        Date.now() < hardDeadlineAt &&
+        Date.now() - providerCallStartedAt >= lastProviderCallCapMs - 40;
+      if (hitTimeBudget || hitFinalizationCap) {
+        const detail = hitFinalizationCap
+          ? `Finalization exceeded reserved time inside time budget (${maxTimeS}s)`
+          : `Time budget (${maxTimeS}s) exceeded during provider call`;
+        return finish(
+          'time_budget',
+          EXIT_CODES.TIME_BUDGET,
+          stable
+            ? fallbackFor('time_budget', detail, streamedDraft)
+            : streamedDraft || lastAssistantText(session),
+          stable
+            ? { error: detail, partial: true, stabilization: { reason: 'time_budget', detail } }
+            : { error: detail }
+        );
+      }
+      return finish('error', EXIT_CODES.ERROR, streamedDraft || null, {
         error: err?.message ?? String(err),
       });
     }
@@ -186,7 +438,52 @@ export async function runAgentLoop({
 
     if (!response.toolCalls?.length) {
       save();
+      if (finalizeRequested) {
+        const terminal = stableTerminalFor(finalizeReason, finalizeDetail);
+        if (response.content?.trim()) {
+          // The forced no-tools synthesis is part of stable mode's control loop,
+          // not a budget violation: it completed inside the hard turn/time cap.
+          // Preserve the trigger as metadata instead of hiding it, but let callers
+          // use the report as a normal successful delegation result.
+          const finalText = response.content;
+          return finish('completed', EXIT_CODES.COMPLETED, finalText, {
+            recovered: true,
+            partial: /\bPARTIAL\b/i.test(finalText) || undefined,
+            stabilization: { reason: finalizeReason, detail: finalizeDetail },
+          });
+        }
+        const finalText = fallbackFor(finalizeReason, finalizeDetail, streamedDraft);
+        return finish(terminal.exitReason, terminal.exitCode, finalText, {
+          error: terminal.error,
+          partial: true,
+          stabilization: { reason: finalizeReason, detail: finalizeDetail },
+        });
+      }
       return finish('completed', EXIT_CODES.COMPLETED, response.content);
+    }
+
+    if (finalizeRequested) {
+      // A backend/model that emits calls even with tools omitted must not be
+      // allowed to burn the budget. Close the calls honestly and finish partial.
+      for (const tc of response.toolCalls) {
+        session.messages.push(
+          toolMessage(tc.id, {
+            ok: false,
+            error: 'Ignored: stable finalization forbids further tool calls',
+            loop_guard: true,
+          })
+        );
+      }
+      save();
+      const terminal = stableTerminalFor(finalizeReason, finalizeDetail);
+      const finalText = response.content?.trim()
+        ? response.content
+        : fallbackFor(finalizeReason, finalizeDetail, streamedDraft);
+      return finish(terminal.exitReason, terminal.exitCode, finalText, {
+        error: `${terminal.error}; model attempted further tools during finalization`,
+        partial: true,
+        stabilization: { reason: finalizeReason, detail: finalizeDetail },
+      });
     }
 
     for (let tcIdx = 0; tcIdx < response.toolCalls.length; tcIdx++) {
@@ -209,12 +506,15 @@ export async function runAgentLoop({
         consecutiveCount = 1;
       }
       windowSigs.push(sig);
+      const signatureCount = (signatureCounts.get(sig) ?? 0) + 1;
+      signatureCounts.set(sig, signatureCount);
       const window = windowSigs.slice(-(loopThreshold * 2));
       const freqInWindow = window.filter((s) => s === sig).length;
-      if (
+      const duplicateLimitHit =
         consecutiveCount >= loopThreshold ||
-        freqInWindow >= loopThreshold + 1
-      ) {
+        freqInWindow >= loopThreshold + 1;
+
+      if (duplicateLimitHit && !stable) {
         for (let j = tcIdx; j < response.toolCalls.length; j++) {
           session.messages.push(
             toolMessage(response.toolCalls[j].id, {
@@ -229,10 +529,92 @@ export async function runAgentLoop({
         });
       }
 
+      if (duplicateLimitHit && stable) {
+        const detail = `Repeated identical tool call detected: ${sig.slice(0, 200)}`;
+        for (let j = tcIdx; j < response.toolCalls.length; j++) {
+          const skipped = response.toolCalls[j];
+          const skippedName = normalizeToolName(skipped.function?.name);
+          let skippedArgs = {};
+          try {
+            skippedArgs = JSON.parse(skipped.function?.arguments ?? '{}');
+          } catch {
+            skippedArgs = {};
+          }
+          let payload;
+          if (j === tcIdx && toolOutputCache.has(sig)) {
+            payload = withStableCacheNote(toolOutputCache.get(sig));
+          } else {
+            payload = {
+              ok: false,
+              error: 'Stable loop guard: skipped after duplicate tool-call pattern',
+              loop_guard: true,
+            };
+          }
+          emitter.toolCall({
+            turn: session.turns,
+            id: skipped.id,
+            name: skippedName,
+            arguments: skippedArgs,
+            permission: 'loop_guard',
+          });
+          emitter.toolResult({
+            turn: session.turns,
+            id: skipped.id,
+            name: skippedName,
+            ok: payload.ok !== false && !payload.error,
+            output: payload.ok !== false && !payload.error ? payload : undefined,
+            error: payload.error,
+            duration_ms: 0,
+            truncated: false,
+          });
+          session.tool_history.push({
+            turn: session.turns,
+            name: skippedName,
+            args: skippedArgs,
+            ok: payload.ok !== false && !payload.error,
+            loop_guard: true,
+          });
+          session.messages.push(toolMessage(skipped.id, payload));
+        }
+        requestFinalization('loop_detected', detail);
+        break;
+      }
+
+      if (stable && signatureCount > 1 && toolOutputCache.has(sig)) {
+        const payload = withStableCacheNote(toolOutputCache.get(sig));
+        emitter.toolCall({
+          turn: session.turns,
+          id: tc.id,
+          name,
+          arguments: args,
+          permission: 'cache_hit',
+        });
+        emitter.toolResult({
+          turn: session.turns,
+          id: tc.id,
+          name,
+          ok: payload.ok !== false && !payload.error,
+          output: payload.ok !== false && !payload.error ? payload : undefined,
+          error: payload.error,
+          duration_ms: 0,
+          truncated: false,
+        });
+        session.tool_history.push({
+          turn: session.turns,
+          name,
+          args,
+          ok: payload.ok !== false && !payload.error,
+          cache_hit: true,
+        });
+        session.messages.push(toolMessage(tc.id, payload));
+        continue;
+      }
+
       const startedAt = Date.now();
 
       if (parseError) {
         const output = { ok: false, error: parseError };
+        if (stable) toolOutputCache.set(sig, output);
         emitter.toolCall({
           turn: session.turns,
           id: tc.id,
@@ -253,6 +635,41 @@ export async function runAgentLoop({
         continue;
       }
 
+      if (toolExecutor.hasTool && !toolExecutor.hasTool(name)) {
+        const advertised = toolExecutor.tools.map((t) => t.function?.name).filter(Boolean).join(', ');
+        const output = {
+          ok: false,
+          error: `Unknown tool: ${name}. Use only advertised tools: ${advertised}`,
+          unknown_tool: true,
+        };
+        if (stable) toolOutputCache.set(sig, output);
+        emitter.toolCall({
+          turn: session.turns,
+          id: tc.id,
+          name,
+          arguments: args,
+          permission: 'unavailable',
+        });
+        emitter.toolResult({
+          turn: session.turns,
+          id: tc.id,
+          name,
+          ok: false,
+          error: output.error,
+          duration_ms: Date.now() - startedAt,
+          truncated: false,
+        });
+        session.tool_history.push({
+          turn: session.turns,
+          name,
+          args,
+          ok: false,
+          unknown_tool: true,
+        });
+        session.messages.push(toolMessage(tc.id, output));
+        continue;
+      }
+
       const perm = await permissions.check(name, args);
       emitter.toolCall({
         turn: session.turns,
@@ -264,6 +681,7 @@ export async function runAgentLoop({
 
       if (perm.decision === 'deny') {
         const output = { ok: false, error: perm.reason, permission_denied: true };
+        if (stable) toolOutputCache.set(sig, output);
         emitter.toolResult({
           turn: session.turns,
           id: tc.id,
@@ -284,10 +702,17 @@ export async function runAgentLoop({
         continue;
       }
 
-      const result = await toolExecutor.execute(name, args, {
+      const execArgs = { ...args };
+      if (stable && name === 'bash' && hardDeadlineAt != null) {
+        const remainingMs = Math.max(100, Math.floor(hardDeadlineAt - Date.now()));
+        execArgs.timeout_ms = Math.min(execArgs.timeout_ms ?? 30000, remainingMs);
+      }
+      const result = await toolExecutor.execute(name, execArgs, {
         turn: session.turns,
       });
       const duration = Date.now() - startedAt;
+      const outputPayload = result.ok ? result.output : { ok: false, error: result.error };
+      if (stable) toolOutputCache.set(sig, outputPayload);
       emitter.toolResult({
         turn: session.turns,
         id: tc.id,
@@ -305,7 +730,7 @@ export async function runAgentLoop({
         ok: result.ok,
         duration_ms: duration,
       });
-      session.messages.push(toolMessage(tc.id, result.ok ? result.output : { ok: false, error: result.error }));
+      session.messages.push(toolMessage(tc.id, outputPayload));
     }
 
     save();

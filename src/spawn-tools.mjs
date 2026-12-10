@@ -83,6 +83,7 @@ export const SPAWN_TOOL_DEFINITIONS = [
                 model: { type: 'string', description: 'model override (default: power-auto)' },
                 permission_mode: { type: 'string', description: 'plan|auto-edit|full-auto (default: parent mode or full-auto)' },
                 timeout_s: { type: 'integer', description: `per-task timeout seconds (default ${DEFAULT_TASK_TIMEOUT_S})` },
+                max_turns: { type: 'integer', description: 'child agent turn cap (default 6 in stable delegation)' },
                 system_prompt: { type: 'string', description: 'role-specialist system prompt for this child (e.g. reverse-engineering expert, test writer). Overrides default — use for task-specific specialists.' },
               },
               required: ['prompt'],
@@ -98,12 +99,18 @@ export const SPAWN_TOOL_DEFINITIONS = [
 
 function spawnOne({ task, cwd, permissionMode, depth }) {
   const timeoutS = Math.min(Math.max(Number(task.timeout_s) || DEFAULT_TASK_TIMEOUT_S, 10), HARD_TASK_CAP_S);
+  // Give the child an internal time budget slightly smaller than the hard
+  // process kill. Stable mode then reserves a no-tools synthesis turn and emits
+  // a non-empty partial JSON report instead of dying silently.
+  const childTimeBudgetS = Math.max(1, timeoutS - 3);
   const args = [
     AGENT_BIN,
-    '-p', '--bare',
+    '-p', '--bare', '--stable',
     '--permission-mode', task.permission_mode || permissionMode || 'full-auto',
     '--model', task.model || 'power-auto',
     '--output-format', 'json',
+    '--max-turns', String(task.max_turns || 6),
+    '--time-budget-s', String(childTimeBudgetS),
     ...(task.system_prompt ? ['--system-prompt', task.system_prompt] : []),
     '--cwd', task.cwd || cwd,
     task.prompt,
@@ -148,6 +155,8 @@ function spawnOne({ task, cwd, permissionMode, depth }) {
           ok: !failed,
           exit_reason: parsed.exit_reason,
           result: typeof parsed.result === 'string' ? parsed.result.slice(0, 4000) : null,
+          partial: parsed.partial === true,
+          stabilization: parsed.stabilization,
           turns: parsed.turns,
           tokens: parsed.token_usage?.total_tokens,
           child_session: parsed.session_id,
@@ -164,7 +173,7 @@ function spawnOne({ task, cwd, permissionMode, depth }) {
             : null;
           if (tail) {
             report.salvaged_transcript = tail;
-            report.resume_hint = `clik-agent -p --bare --resume ${parsed.session_id} "finalize: report findings so far"`;
+            report.resume_hint = `clik-agent -p --bare --stable --resume ${parsed.session_id} "finalize: report findings so far"`;
           }
         }
         resolve(report);
@@ -188,7 +197,7 @@ function spawnOne({ task, cwd, permissionMode, depth }) {
             if (tail) {
               report.child_session = newId;
               report.salvaged_transcript = tail;
-              report.resume_hint = `clik-agent -p --bare --resume ${newId} "finalize: report findings so far"`;
+              report.resume_hint = `clik-agent -p --bare --stable --resume ${newId} "finalize: report findings so far"`;
             }
           }
         } catch {}

@@ -109,16 +109,20 @@ export function createMockServer(script = []) {
       });
       const step = script[Math.min(callIndex, script.length - 1)] ?? textTurn('done');
       callIndex++;
-      if (step.type === 'sse') {
-        res.writeHead(200, { 'content-type': 'text/event-stream' });
-        res.end(step.chunks.join(''));
-      } else if (step.type === 'json') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(step.body));
-      } else if (step.type === 'error') {
-        res.writeHead(step.status ?? 500, { 'content-type': 'text/plain' });
-        res.end(step.body ?? 'error');
-      }
+      const respond = () => {
+        if (step.type === 'sse') {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.end(step.chunks.join(''));
+        } else if (step.type === 'json') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(step.body));
+        } else if (step.type === 'error') {
+          res.writeHead(step.status ?? 500, { 'content-type': 'text/plain' });
+          res.end(step.body ?? 'error');
+        }
+      };
+      if (step.delayMs) setTimeout(respond, step.delayMs);
+      else respond();
     });
   });
   return new Promise((resolvePromise) => {
