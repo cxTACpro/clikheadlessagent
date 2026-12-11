@@ -103,6 +103,21 @@ export async function compactContext({
   const keptTail = kept.filter((m) => m !== system);
   const evicted = rest.slice(0, Math.max(0, evictedEndIndex - 1));
 
+  // observation masking (arXiv 2508.21433): tool outputs are ~84% of turn
+  // tokens. mask all but the last 2 tool outputs inside the kept tail —
+  // cheaper and empirically >= LLM summarization on solve rate; keeps the
+  // tail structure (ids/roles) intact for tool-call pairing.
+  const toolIdx = keptTail.reduce((a, m, i) => (m.role === 'tool' ? [...a, i] : a), []);
+  const keepFresh = new Set(toolIdx.slice(-2));
+  for (const i of toolIdx) {
+    if (keepFresh.has(i)) continue;
+    const m = keptTail[i];
+    const body = String(m.content ?? '');
+    if (body.length > 400) {
+      m.content = `[tool output masked — ${body.length} chars]`;
+    }
+  }
+
   let summaryBody;
   if (useLlmSummary && provider) {
     try {
