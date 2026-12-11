@@ -393,20 +393,37 @@ export async function runAgentLoop({
     let response;
     let streamedDraft = '';
     const providerCallStartedAt = Date.now();
-    const providerCallSignal = timeboxedSignal();
-    try {
-      response = await provider.streamChat({
-        messages: session.messages,
-        tools: finalizeRequested ? [] : toolExecutor.tools,
-        signal: providerCallSignal,
-        onDelta: (delta) => {
-          streamedDraft += delta;
-          emitter.assistantDelta({ turn: session.turns + 1, delta });
-        },
-        onThought: (chunk) =>
-          emitter.thought({ turn: session.turns + 1, content: chunk }),
-      });
-    } catch (err) {
+    const RETRYABLE = /timeout|timed? ?out|ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|socket|network|429|rate.?limit|5\d\d|502|503|504|overloaded|temporarily|hang up/i;
+    let providerErr = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const providerCallSignal = timeboxedSignal();
+      try {
+        response = await provider.streamChat({
+          messages: session.messages,
+          tools: finalizeRequested ? [] : toolExecutor.tools,
+          signal: providerCallSignal,
+          onDelta: (delta) => {
+            streamedDraft += delta;
+            emitter.assistantDelta({ turn: session.turns + 1, delta });
+          },
+          onThought: (chunk) =>
+            emitter.thought({ turn: session.turns + 1, content: chunk }),
+        });
+        providerErr = null;
+        break;
+      } catch (err) {
+        providerErr = err;
+        const retryable = RETRYABLE.test(err?.message ?? String(err));
+        const budgetLeft = hardDeadlineAt == null ? Infinity : hardDeadlineAt - Date.now();
+        if (!retryable || attempt === 3 || signal?.aborted || budgetLeft < 2000) break;
+        const backoff = Math.min(10000, 2000 * Math.pow(2, attempt - 1)) + Math.random() * 500;
+        emitter.event?.({ type: 'provider_retry', attempt, backoff_ms: Math.round(backoff), error: String(err?.message ?? err).slice(0, 160) });
+        await new Promise(r => setTimeout(r, backoff));
+      }
+    }
+    if (providerErr) {
+      const err = providerErr;
+      save();
       save();
       if (signal?.aborted) {
         return finish('interrupted', EXIT_CODES.INTERRUPTED, streamedDraft || null, {
