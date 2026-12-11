@@ -1,10 +1,13 @@
 #!/usr/bin/env node
-// clik-orch — ten modern multi-agent architectures over clik-agent workers.
+// clik-orch — eleven modern multi-agent architectures over clik-agent workers.
 // research base: anthropic effective-agents, azure orchestration patterns,
 // MoA (wang et al), blackboard (hearsay-II lineage), swarm family.
 //
 // usage: node bin/clik-orch.mjs <pattern> <spec.json>
-//   spec common: { "lane": "power-auto", "timeoutMs": 240000, ...pattern fields }
+//   spec common: { "lane": "power-auto", "timeoutMs": 240000,
+//                  "backend": "clik"|"oc", ...pattern fields }
+//   backend "oc" runs every cell through `opencode run` (freerouter/<lane>,
+//   --auto, JSONL stream) instead of clik-agent.
 // patterns:
 //   pipeline        steps[] sequential, output feeds next
 //   mapreduce       shards[] parallel same-task -> reducer synthesizes
@@ -16,6 +19,7 @@
 //   blackboard      reactive shared-store workers (boardd-compatible dir)
 //   hierarchical    lead -> mid-leads -> workers, summaries bubble up
 //   swarm           peers broadcast freely, capped rounds + judge-done
+//   autodag         planner authors DAG at runtime, engine runs dep waves
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,24 +27,49 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const AGENT = path.join(here, 'clik-agent.mjs');
+const OCEXE = process.env.OPENCODE_EXE ||
+  'C:/Users/Tahseen Rizzler/AppData/Roaming/npm/node_modules/@opencode/cli/bin/opencode.exe';
 
-function agent(prompt, { lane = 'power-auto', preset = null, maxTurns = 20, cwd = process.cwd(), timeoutMs = 240000 } = {}) {
+// backend 'oc' runs cells through `opencode run` (freerouter/<lane>) — mature
+// env, MCPs, system prompt, tool loop. --format json emits JSONL events; the
+// answer is the concatenated text parts.
+function ocText(jsonl) {
+  const parts = [];
+  for (const line of jsonl.split('\n')) {
+    if (!line.trim().startsWith('{')) continue;
+    try {
+      const ev = JSON.parse(line);
+      if (ev.type === 'text' && ev.part?.text) parts.push(ev.part.text);
+    } catch {}
+  }
+  return parts.join('\n').trim();
+}
+
+function agent(prompt, { lane = 'power-auto', preset = null, maxTurns = 20, cwd = process.cwd(), timeoutMs = 240000, backend = 'clik' } = {}) {
   return new Promise((resolve) => {
     let full = prompt;
     if (preset) {
       const pp = path.resolve(here, '..', 'presets', preset + '.md');
       if (fs.existsSync(pp)) full = fs.readFileSync(pp, 'utf8') + '\n\n---\nTASK:\n' + prompt;
     }
-    const args = [AGENT, '-p', full, '--output-format', 'text', '--max-turns', String(maxTurns)];
-    if (lane) args.push('--model', lane);
-    const child = spawn(process.execPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let cmd, args;
+    if (backend === 'oc') {
+      cmd = OCEXE;
+      args = ['run', '--model', `freerouter/${lane}`, '--format', 'json', '--auto', full];
+    } else {
+      cmd = process.execPath;
+      args = [AGENT, '-p', full, '--output-format', 'text', '--max-turns', String(maxTurns)];
+      if (lane) args.push('--model', lane);
+    }
+    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '', err = '';
     const killer = setTimeout(() => { try { child.kill(); } catch {} }, timeoutMs);
     child.stdout.on('data', d => out += d);
     child.stderr.on('data', d => err += d);
     child.on('close', code => {
       clearTimeout(killer);
-      resolve({ ok: code === 0 && out.trim().length > 0, out: out.trim(), code, err: err.slice(-300) });
+      const text = backend === 'oc' ? ocText(out) : out.trim();
+      resolve({ ok: code === 0 && text.length > 0, out: text, code, err: err.slice(-300) });
     });
   });
 }
@@ -204,6 +233,42 @@ const P = {
       }
     }
     return { ok: false, error: 'no convergence in round cap', result: transcript.slice(-2000), rounds: round };
+  },
+
+  // 11. AUTODAG — planner agent authors the workflow DAG at runtime, engine
+  // executes it in parallel dependency waves. Evidence: runtime-generated
+  // workflows outperform every fixed topology (BenchAgent/WorkflowArena).
+  async autodag(spec) {
+    const plan = await agent(
+      `You are a workflow planner. Decompose this task into a DAG of worker steps.\n` +
+      `Reply with ONLY a JSON array: [{"id":"a","task":"...","deps":[]}, ...] — ` +
+      `max ${spec.maxNodes || 5} nodes, deps = ids that must finish first. Leaf-most node = final deliverable assembly.\n\nTASK:\n${spec.input}`,
+      { ...spec, maxTurns: 6 });
+    let nodes;
+    try { nodes = JSON.parse(plan.out.match(/\[[\s\S]*\]/)?.[0] || '[]'); } catch { nodes = []; }
+    if (!Array.isArray(nodes) || !nodes.length) nodes = [{ id: 'sole', task: spec.input, deps: [] }];
+    // topo-sort into parallel waves
+    const done = {}, byId = new Map(nodes.map(n => [String(n.id), n]));
+    const pending = new Set(nodes.map(n => String(n.id)));
+    const waves = [];
+    let guard = 0;
+    while (pending.size && guard++ < 10) {
+      let wave = [...pending].filter(id =>
+        (byId.get(id)?.deps || []).every(d => done[String(d)] !== undefined));
+      if (!wave.length) wave = [[...pending][0]]; // dep cycle -> force first
+      waves.push(wave);
+      await Promise.all(wave.map(async id => {
+        const n = byId.get(id);
+        const depCtx = (n.deps || []).map(d => `--- result ${d} ---\n${done[String(d)] || '(missing)'}`).join('\n\n');
+        const r = await agent(`${n.task}${depCtx ? '\n\nDEPENDENCY RESULTS:\n' + depCtx : ''}`, spec);
+        done[id] = r.ok ? r.out : `(failed: ${r.err || 'no output'})`;
+        pending.delete(id);
+      }));
+    }
+    const leaves = nodes.filter(n => !nodes.some(m => (m.deps || []).map(String).includes(String(n.id))));
+    const finalText = leaves.length === 1 ? done[String(leaves[0].id)] :
+      (await agent(`Combine into final deliverable:\n\n${leaves.map(l => `--- ${l.id} ---\n${done[String(l.id)]}`).join('\n\n')}`, spec)).out;
+    return { ok: !!finalText, result: finalText, dag: nodes.map(n => n.id), waves: waves.length };
   },
 };
 
