@@ -41,3 +41,15 @@ differences: /health open (panel needs it, leaks nothing), no source-ip gate
 
 - slowloris: node 24 default header timeouts, not custom code
 - probe amplification: 60s debounce + mutex, verified not vulnerable
+
+## 2026-12-11 audit additions (final sweep)
+
+| defense | location | proof |
+|---------|----------|-------|
+| attachment sandbox | src/cli.mjs | @file inlines REFUSE outside-cwd paths + secret-shaped names (.ssh/.env/id_rsa/pem/key/session-key/etc) — prompt-inline = immediate upstream exfil, so stricter than read_file tool which stays permission-gated |
+| slash-command source | src/cli.mjs | expansion warning names the file loaded (project-local vs ~/.clik-agent) — planted repo file can't hide |
+| chats role XSS | bin/clik-chats.mjs | role whitelisted to user/assistant/tool/other before HTML insert |
+| chats --open injection | bin/clik-chats.mjs | execFile cmd args array — crafted --out filename can't shell-inject |
+
+verified live: workspace attachment inlined, C:\Windows\win.ini refused
+("[clik] attachment refused (outside workspace)").

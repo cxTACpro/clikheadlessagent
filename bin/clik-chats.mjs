@@ -4,7 +4,7 @@
 // usage: node bin/clik-chats.mjs [sessionDir ...] [--out file] [--open]
 import fs from 'node:fs';
 import path from 'node:path';
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { parseSessionText } from '../src/session.mjs';
 
 const args = process.argv.slice(2);
@@ -50,7 +50,8 @@ function renderMsg(m) {
     body = esc(body);
   }
   if (!body.trim()) return '';
-  return `<div class="msg ${role}"><div class="role">${role}</div><div class="body">${body}</div></div>`;
+  const safeRole = ['user', 'assistant', 'tool'].includes(role) ? role : 'other';
+  return `<div class="msg ${safeRole}"><div class="role">${esc(safeRole)}</div><div class="body">${body}</div></div>`;
 }
 
 const sections = sessions.map((s, i) => {
@@ -92,4 +93,6 @@ ${sections}
 
 fs.writeFileSync(outFile, html);
 console.log(`rendered ${sessions.length} sessions -> ${outFile}`);
-if (doOpen) exec('start "" "' + outFile.split('/').join(String.fromCharCode(92)) + '"');
+// execFile not exec: a crafted --out filename containing quotes/& would
+// shell-inject. args array keeps the path a single token.
+if (doOpen) execFile('cmd.exe', ['/c', 'start', '""', outFile.replace(/\//g, '\\')], () => {});

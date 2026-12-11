@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { readFileSync, statSync } from 'node:fs';
 import { loadRuntimeConfig, DEFAULTS } from './config.mjs';
@@ -331,7 +331,9 @@ export async function runCli(argv) {
           const cmds = JSON.parse(readFileSync(cp, 'utf8'));
           if (cmds[slashMatch[1]]) {
             out = cmds[slashMatch[1]] + (slashMatch[2] ? '\n' + slashMatch[2] : '');
-            process.stderr.write('[clik] slash command /' + slashMatch[1] + ' expanded\n');
+            // project-local command files live in repo cwd = trojan surface;
+            // name the source so a planted file can't hide behind a home one
+            process.stderr.write('[clik] slash command /' + slashMatch[1] + ' expanded from ' + cp + '\n');
             break;
           }
         } catch { /* no command file */ }
@@ -340,6 +342,11 @@ export async function runCli(argv) {
     // @attachments: capture greedy incl. spaces, then trim trailing words
     // until a real file resolves — handles windows paths with spaces while
     // not swallowing trailing prompt text. longest-match-wins semantics.
+    // attachments are inlined into the prompt -> sent to upstream lanes.
+    // sandbox to the cwd subtree and refuse secret-shaped paths; otherwise
+    // "@C:\Users\me\.ssh\id_rsa" (or a tricked prompt) exfils any readable file.
+    const SECRET_RE = /(^|[\\/])(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.docker|id_rsa|id_ed25519|\.env|\.env\.|.*\.(pem|key|pfx|p12|kdbx)|credentials|secrets?|session-key|netrc|_netrc|\.npmrc|\.pypirc)/i;
+    const cwdRoot = resolve(cwdBase);
     out = out.replace(/@((?:[A-Za-z]:)?[\w./\\ -]{3,240})/g, (m0, p1raw) => {
       let cand = p1raw;
       for (let guard = 0; guard < 24 && cand; guard++) {
@@ -347,6 +354,15 @@ export async function runCli(argv) {
           const fp = resolve(cwdBase, cand);
           const st = statSync(fp);
           if (st.isFile() && st.size <= 200 * 1024) {
+            const fpl = fp.toLowerCase(), rootl = cwdRoot.toLowerCase();
+            if (!fpl.startsWith(rootl + sep) && fpl !== rootl) {
+              process.stderr.write('[clik] attachment refused (outside workspace): ' + cand + '\n');
+              return m0;
+            }
+            if (SECRET_RE.test(fp)) {
+              process.stderr.write('[clik] attachment refused (secret-shaped path): ' + cand + '\n');
+              return m0;
+            }
             const body = readFileSync(fp, 'utf8');
             const rest = p1raw.slice(cand.length);
             return '\n--- attachment: ' + cand + ' ---\n' + body + '\n--- end attachment ---\n' + rest;
