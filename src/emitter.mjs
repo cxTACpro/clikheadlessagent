@@ -7,12 +7,21 @@ export function createEmitter({
 }) {
   function emit(type, payload) {
     if (format === 'stream-json') {
+      // standard-compat fields (claude-code/amp conventions): consumers grep
+      // is_error and subtype without knowing our internal field names
+      const extra = {};
+      if (type === 'tool_result') extra.is_error = !payload.ok;
+      if (type === 'final_result') {
+        extra.subtype =
+          payload.exit_reason === 'completed' ? 'success' : 'error';
+      }
       stdout.write(
         JSON.stringify({
           type,
           timestamp: new Date().toISOString(),
           session_id: sessionId,
           ...payload,
+          ...extra,
         }) + '\n'
       );
       return;
