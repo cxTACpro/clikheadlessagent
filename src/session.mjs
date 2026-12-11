@@ -88,11 +88,27 @@ export function createSessionStore({ sessionDir, enabled = true }) {
   }
 
   function loadSession(sessionId) {
-    const path = join(sessionDir, `${sessionId}.json`);
-    if (!existsSync(path)) {
-      throw new Error(`Session not found: ${sessionId}`);
+    // resume accepts either a bare id in sessionDir or a full file path
+    // (claude-code parity: --resume <id|name|path>)
+    let path;
+    if (sessionId.endsWith('.json') || /[\\/]/.test(sessionId)) {
+      path = sessionId;
+      if (!existsSync(path)) throw new Error(`Session file not found: ${sessionId}`);
+    } else {
+      path = join(sessionDir, `${sessionId}.json`);
+      if (!existsSync(path)) throw new Error(`Session not found: ${sessionId}`);
     }
     return parseSessionText(readFileSync(path, 'utf8'));
+  }
+
+  function forkSession(session) {
+    // branch: copy transcript+state into a new session, keep lineage
+    const fork = JSON.parse(JSON.stringify(session));
+    fork.id = randomUUID();
+    fork.parent_session_id = session.id;
+    fork.created_at = new Date().toISOString();
+    fork.updated_at = fork.created_at;
+    return fork;
   }
 
   function loadLatestSession(cwd) {
@@ -138,6 +154,7 @@ export function createSessionStore({ sessionDir, enabled = true }) {
     saveSession,
     loadSession,
     loadLatestSession,
+    forkSession,
     recordCheckpoint,
   };
 }

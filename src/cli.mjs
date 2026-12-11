@@ -28,7 +28,8 @@ Usage:
 Options:
   -p, --print                  Headless mode: print result and exit
   -c, --continue               Continue most recent session
-  --resume <id>                Resume a specific session
+  --resume <id|path>           Resume a specific session (id or .json path)
+  --fork                       Branch resumed session (keep original intact)
   --model <name>               Model name (default: ${DEFAULTS.model})
   --provider <openai|anthropic>
   --base-url <url>             API base URL
@@ -119,6 +120,7 @@ function parseArgs(argv) {
     }
     if (arg === '-p' || arg === '--print') opts.print = true;
     else if (arg === '-c' || arg === '--continue') opts.continueSession = true;
+    else if (arg === '--fork') opts.fork = true;
     else if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--bare') opts.bare = true;
     else if (arg === '--stable' || arg === '--system' || arg === '--shstem') opts.stable = true;
@@ -423,6 +425,11 @@ export async function runCli(argv) {
       bare: opts.bare,
       systemPrompt,
     });
+  }
+  if (opts.fork && (opts.resume || opts.continueSession)) {
+    const parent = session;
+    session = sessionStore.forkSession(parent);
+    process.stderr.write(`forked session ${session.id} (from ${parent.id})\n`);
   }
   session.permission_mode = permissionMode;
 
