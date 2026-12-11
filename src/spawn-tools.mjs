@@ -86,6 +86,7 @@ export const SPAWN_TOOL_DEFINITIONS = [
                 timeout_s: { type: 'integer', description: `per-task timeout seconds (default ${DEFAULT_TASK_TIMEOUT_S})` },
                 max_turns: { type: 'integer', description: 'child agent turn cap (default 6 in stable delegation)' },
                 system_prompt: { type: 'string', description: 'role-specialist system prompt for this child (e.g. reverse-engineering expert, test writer). Overrides default — use for task-specific specialists.' },
+                tools: { type: 'array', items: { type: 'string' }, description: 'least-privilege tool allowlist for this child, e.g. ["Bash(git diff:*)","Read"]. Omit = full tool set. Grant the smallest set the task needs.' },
               },
               required: ['prompt'],
             },
@@ -113,8 +114,10 @@ function spawnOne({ task, cwd, permissionMode, depth }) {
     '--max-turns', String(task.max_turns || 6),
     '--time-budget-s', String(childTimeBudgetS),
     ...(task.system_prompt ? ['--system-prompt', task.system_prompt] : []),
+    ...(Array.isArray(task.tools) && task.tools.length ? ['--allowedTools', task.tools.join(',')] : []),
     '--cwd', task.cwd || cwd,
-    task.prompt,
+    task.prompt +
+      '\n\n[delegation contract: your FINAL message is the only thing the parent agent sees. Put the complete result — findings, file paths, evidence, verdicts — in it. Intermediate tool work stays invisible to the parent.]',
   ];
   return new Promise((resolve) => {
     const t0 = Date.now();
