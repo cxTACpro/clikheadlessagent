@@ -384,6 +384,11 @@ export async function runCli(argv) {
   if (opts.systemPromptFile) {
     try {
       specialistPrompt = readFileSync(opts.systemPromptFile, 'utf8');
+      if (!specialistPrompt.trim()) {
+        // empty preset file silently degrades to bare-agent behavior — surface it
+        process.stderr.write(`warning: --system-prompt-file ${opts.systemPromptFile} is empty; running without specialist prompt\n`);
+        specialistPrompt = null;
+      }
     } catch (e) {
       process.stderr.write(`error: cannot read --system-prompt-file: ${e.message}\n`);
       return EXIT_CODES.USAGE;
