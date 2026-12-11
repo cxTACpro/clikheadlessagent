@@ -1,8 +1,21 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+// sweep every clik-ws-/clik-tools- dir this run leaked — 61 empty dirs
+// accumulated in Temp before this guard existed
+after(() => {
+  const cutoff = Date.now() - 60 * 1000;
+  for (const f of readdirSync(tmpdir())) {
+    if (!/^clik-(ws|tools)-/.test(f)) continue;
+    try {
+      rmSync(join(tmpdir(), f), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch {}
+    void cutoff;
+  }
+});
 import { createToolExecutor, resolveWorkspacePath } from '../src/tools/index.mjs';
 import { createUnifiedDiff } from '../src/tools/fs-tools.mjs';
 

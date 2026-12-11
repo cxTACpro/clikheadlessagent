@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import { parseSessionText } from '../src/session.mjs';
 import assert from 'node:assert/strict';
 import {
@@ -450,5 +450,12 @@ test('stable mode hard-caps provider calls at time budget and returns transcript
   } finally {
     await mock.close();
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch { /* windows handle race — cosmetic */ }
+  }
+});
+
+after(() => {
+  for (const f of readdirSync(tmpdir())) {
+    if (!/^clik-(loop|sess|work)-/.test(f)) continue;
+    try { rmSync(join(tmpdir(), f), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch {}
   }
 });

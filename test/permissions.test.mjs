@@ -1,8 +1,15 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+after(() => {
+  for (const f of readdirSync(tmpdir())) {
+    if (!/^clik-perm-/.test(f)) continue;
+    try { rmSync(join(tmpdir(), f), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch {}
+  }
+});
 import { spawn } from 'node:child_process';
 import {
   createPermissionChecker,
