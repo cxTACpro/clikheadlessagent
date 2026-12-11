@@ -63,13 +63,16 @@ function agent(prompt, { lane = 'power-auto', preset = null, maxTurns = 20, cwd 
     }
     const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '', err = '';
-    const killer = setTimeout(() => { try { child.kill(); } catch {} }, timeoutMs);
+    let timedOut = false;
+    const killer = setTimeout(() => { timedOut = true; try { child.kill(); } catch {} }, timeoutMs);
     child.stdout.on('data', d => out += d);
     child.stderr.on('data', d => err += d);
     child.on('close', code => {
       clearTimeout(killer);
       const text = backend === 'oc' ? ocText(out) : out.trim();
-      resolve({ ok: code === 0 && text.length > 0, out: text, code, err: err.slice(-300) });
+      const status = text.length === 0 ? (timedOut ? 'timed_out' : code === 0 ? 'no_output' : 'crashed')
+        : code === 0 ? 'succeeded' : 'crashed';
+      resolve({ ok: status === 'succeeded', status, out: text, code, err: err.slice(-300) });
     });
   });
 }
@@ -238,37 +241,94 @@ const P = {
   // 11. AUTODAG — planner agent authors the workflow DAG at runtime, engine
   // executes it in parallel dependency waves. Evidence: runtime-generated
   // workflows outperform every fixed topology (BenchAgent/WorkflowArena).
+  // Production upgrades (Sophon/Cogitator/durable-workflow parity):
+  //   - per-node retry (spec.retries or node.retries), timeout-aware status
+  //   - failure policy per node: "continue" (feed [FAILED] downstream) |
+  //     "skip_dependents" (BFS-skip transitives) | "stop". spec.onFailure default.
+  //   - structured dep context: {id,status,output} JSON, not prose
+  //   - checkpoint after every wave to orch-runs/<ts>-autodag/checkpoint.json;
+  //     spec.resume = <rundir> loads prior done-map, skips finished nodes
   async autodag(spec) {
-    const plan = await agent(
-      `You are a workflow planner. Decompose this task into a DAG of worker steps.\n` +
-      `Reply with ONLY a JSON array: [{"id":"a","task":"...","deps":[]}, ...] — ` +
-      `max ${spec.maxNodes || 5} nodes, deps = ids that must finish first. Leaf-most node = final deliverable assembly.\n\nTASK:\n${spec.input}`,
-      { ...spec, maxTurns: 6 });
-    let nodes;
-    try { nodes = JSON.parse(plan.out.match(/\[[\s\S]*\]/)?.[0] || '[]'); } catch { nodes = []; }
-    if (!Array.isArray(nodes) || !nodes.length) nodes = [{ id: 'sole', task: spec.input, deps: [] }];
-    // topo-sort into parallel waves
-    const done = {}, byId = new Map(nodes.map(n => [String(n.id), n]));
-    const pending = new Set(nodes.map(n => String(n.id)));
+    const runDir = spec.resume || path.join(process.cwd(),
+      'orch-runs', `${Date.now()}-autodag`);
+    fs.mkdirSync(runDir, { recursive: true });
+    let nodes, done = {};
+    if (spec.resume) {
+      const ck = JSON.parse(fs.readFileSync(path.join(runDir, 'checkpoint.json'), 'utf8'));
+      nodes = ck.nodes; done = ck.done || {};
+      console.error(`[autodag] resumed ${runDir}: ${Object.keys(done).length} nodes already done`);
+    }
+    if (!nodes) {
+      const plan = await agent(
+        `You are a workflow planner. Decompose this task into a DAG of worker steps.\n` +
+        `Reply with ONLY a JSON array: [{"id":"a","task":"...","deps":[]}, ...] — ` +
+        `max ${spec.maxNodes || 5} nodes, deps = ids that must finish first. Leaf-most node = final deliverable assembly.\n\nTASK:\n${spec.input}`,
+        { ...spec, maxTurns: 6 });
+      try { nodes = JSON.parse(plan.out.match(/\[[\s\S]*\]/)?.[0] || '[]'); } catch { nodes = []; }
+      if (!Array.isArray(nodes) || !nodes.length) nodes = [{ id: 'sole', task: spec.input, deps: [] }];
+      fs.writeFileSync(path.join(runDir, 'plan.json'), JSON.stringify(nodes, null, 2));
+    }
+    const byId = new Map(nodes.map(n => [String(n.id), n]));
+    const skipped = new Set();
+    const pending = new Set([...byId.keys()].filter(id => done[id] === undefined));
     const waves = [];
-    let guard = 0;
-    while (pending.size && guard++ < 10) {
+    const checkpoint = () => fs.writeFileSync(path.join(runDir, 'checkpoint.json'),
+      JSON.stringify({ nodes, done, skipped: [...skipped], at: new Date().toISOString() }, null, 2));
+    checkpoint();
+    // mark dependents skipped (BFS over reverse edges)
+    const skipDependents = (badId) => {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const n of nodes) {
+          const id = String(n.id);
+          if (pending.has(id) && !skipped.has(id) &&
+              (n.deps || []).some(d => skipped.has(String(d)) || String(d) === badId)) {
+            skipped.add(id); pending.delete(id); done[id] = '(skipped: upstream failed)'; changed = true;
+          }
+        }
+      }
+    };
+    let stopped = false, guard = 0;
+    while (pending.size && !stopped && guard++ < 10) {
       let wave = [...pending].filter(id =>
         (byId.get(id)?.deps || []).every(d => done[String(d)] !== undefined));
       if (!wave.length) wave = [[...pending][0]]; // dep cycle -> force first
       waves.push(wave);
       await Promise.all(wave.map(async id => {
         const n = byId.get(id);
-        const depCtx = (n.deps || []).map(d => `--- result ${d} ---\n${done[String(d)] || '(missing)'}`).join('\n\n');
-        const r = await agent(`${n.task}${depCtx ? '\n\nDEPENDENCY RESULTS:\n' + depCtx : ''}`, spec);
-        done[id] = r.ok ? r.out : `(failed: ${r.err || 'no output'})`;
+        const depCtx = (n.deps || []).map(d =>
+          JSON.stringify({ id: String(d), status: done[String(d)]?.startsWith('(') ? 'failed' : 'ok', output: done[String(d)] ?? null }))
+          .join('\n');
+        const policy = n.onFailure || spec.onFailure || 'continue';
+        const maxTry = (n.retries ?? spec.retries ?? 0) + 1;
+        let r;
+        for (let attempt = 1; attempt <= maxTry; attempt++) {
+          r = await agent(
+            `${n.task}${depCtx ? '\n\nDEPENDENCY RESULTS (structured, may contain failed entries — tolerate partials):\n' + depCtx : ''}`,
+            spec);
+          if (r.ok) break;
+        }
+        done[id] = r.ok ? r.out : `(${r.status || 'failed'}: ${r.err || 'no output'})`;
         pending.delete(id);
+        if (!r.ok) {
+          if (policy === 'stop') { stopped = true; }
+          else if (policy === 'skip_dependents') { skipDependents(id); }
+        }
       }));
+      checkpoint();
     }
+    if (stopped) for (const id of pending) { done[id] = '(stopped: upstream failure policy)'; }
     const leaves = nodes.filter(n => !nodes.some(m => (m.deps || []).map(String).includes(String(n.id))));
-    const finalText = leaves.length === 1 ? done[String(leaves[0].id)] :
-      (await agent(`Combine into final deliverable:\n\n${leaves.map(l => `--- ${l.id} ---\n${done[String(l.id)]}`).join('\n\n')}`, spec)).out;
-    return { ok: !!finalText, result: finalText, dag: nodes.map(n => n.id), waves: waves.length };
+    const goodLeaves = leaves.filter(l => !String(done[String(l.id)] || '').startsWith('('));
+    let finalText = '';
+    if (goodLeaves.length === 1) finalText = done[String(goodLeaves[0].id)];
+    else if (goodLeaves.length > 1)
+      finalText = (await agent(`Combine into final deliverable:\n\n${goodLeaves.map(l => `--- ${l.id} ---\n${done[String(l.id)]}`).join('\n\n')}`, spec)).out;
+    const statuses = Object.fromEntries(Object.entries(done).map(([k, v]) => [k, String(v).startsWith('(') ? 'failed' : 'ok']));
+    fs.writeFileSync(path.join(runDir, 'result.json'), JSON.stringify({ result: finalText, statuses }, null, 2));
+    return { ok: !!finalText, result: finalText, dag: nodes.map(n => n.id), waves: waves.length,
+             skipped: [...skipped], statuses, runDir };
   },
 };
 
